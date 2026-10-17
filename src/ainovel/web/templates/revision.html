@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block title %}按意见修订 · {{ project.title }}{% endblock %}
+{% block content %}
+<p><a href="/workflows/{{ workflow.id }}">← 原生成工作流</a></p>
+<p class="eyebrow">作者修订 · 保留历史版本</p>
+<h1>{{ '按意见修改本批计划' if data.kind == 'plan' else '按意见修改候选正文' }}</h1>
+<p>先保存意见，核对范围后准备新任务，再明确启动模型。不会覆盖原文，也不会自动批准。</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if not row or row.status == 'DRAFT' %}
+<form method="post" action="{{ '/revisions/' ~ row.id ~ '/edit' if row else '/projects/' ~ project.id ~ '/revisions' }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input type="hidden" name="kind" value="{{ data.kind }}">
+<input type="hidden" name="source_workflow_id" value="{{ workflow.id }}">
+<input type="hidden" name="source_batch_id" value="{{ data.source_batch_id or '' }}">
+{% if row %}<input type="hidden" name="expected_revision" value="{{ row.revision }}">{% endif %}
+{% if data.kind == 'content' %}<fieldset><legend>本轮修改哪些章</legend>
+{% for chapter in source.chapters %}<label><input type="checkbox" name="chapter_ordinals" value="{{ chapter.ordinal }}" {% if chapter.ordinal in data.chapter_ordinals %}checked{% endif %}>第 {{ chapter.ordinal }} 章 · {{ chapter.title }}</label>{% endfor %}
+</fieldset><label><input type="checkbox" name="changes_plan" value="true" {% if data.changes_plan %}checked{% endif %}>意见涉及原计划：先修改计划，批准后重新生成整批正文</label>{% endif %}
+<label for="revision-feedback">本轮修改意见</label>
+<textarea id="revision-feedback" name="feedback" rows="9" maxlength="16000" required placeholder="说明希望保留什么、修改什么，以及不应改变的事实。">{{ data.feedback }}</textarea>
+<button type="submit">保存意见草稿（不调用模型）</button>
+</form>
+{% else %}<h2>已冻结的本轮意见</h2><p>{{ row.feedback[:160] }}{% if row.feedback|length > 160 %}…{% endif %}</p><details><summary>展开完整修改意见（{{ row.feedback|length }} 字符）</summary><div class="chapter-body">{{ row.feedback }}</div></details><p>范围：{{ '整批计划及后续正文' if row.kind == 'plan' or row.changes_plan else row.chapter_ordinals | join('、') ~ ' 章' }}</p>{% endif %}
+<details><summary>查看原计划与原文</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ source.plan | tojson(indent=2) }}</pre>{% for c in source.chapters %}<h3>第 {{ c.ordinal }} 章 · {{ c.title }}</h3><div class="chapter-body">{{ c.body }}</div>{% endfor %}</details>
+{% if row %}
+<section><h2>核对任务与预算</h2>
+<p>模型：{{ workflow.model_name }}{% if profile %} · {{ profile.base_url }}{% endif %}</p>
+<p>沿用原任务单次输入/输出预算：计划 {{ workflow.planner_input_tokens }}/{{ workflow.planner_output_tokens }}，正文 {{ workflow.writer_input_tokens }}/{{ workflow.writer_output_tokens }} Token。摘要与审核另计，包含有限修补；不代表实际消耗。</p>
+{% if child %}<p>本轮调用上限：{{ child.model_call_limit or '沿用每步最多两次的既有规则' }}；输入累计预算 {{ child.total_input_token_limit or '按各步骤预算' }}，输出累计预算 {{ child.total_output_token_limit or '按各步骤预算' }}。</p>{% endif %}
+<p>修订链已知用量：输入 {{ usage.known_input }} / 输出 {{ usage.known_output }} Token，已记录调用 {{ usage.model_calls }} 次。{% if not usage.usage_complete %}<strong>存在未知用量，以上不是完整计费总数。</strong>{% endif %}</p>
+{% if row.status == 'DRAFT' %}<form method="post" action="/revisions/{{ row.id }}/prepare"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ row.revision }}"><input type="hidden" name="submission_token" value="{{ token }}"><p>准备会将原待审计划或候选批次标为驳回并保留，创建关联新任务；失败时整体回滚。此步不调用模型。</p><button type="submit">确认范围并准备修订任务</button></form>{% endif %}
+{% if child %}<p><a href="/workflows/{{ child.id }}">查看修订工作流、诊断及审批</a> · <a href="/revisions/{{ row.id }}/diff">比较原版与修订版</a></p><p>工作流状态：{{ child.status }}</p>
+{% if row.status in ['PREPARED', 'PAUSED'] and child.status in ['PLANNING','GENERATING_CHAPTERS','REVIEWING_BATCH','CREATING_CANDIDATE_BATCH'] %}
+<form method="post" action="/revisions/{{ row.id }}/run"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="request_token" value="{{ token }}"><input type="hidden" name="expected_workflow_revision" value="{{ child.revision }}"><label><input type="checkbox" name="provider_consent" value="yes" required>确认发送本轮意见、必要设定和候选原文给 {{ profile.base_url if profile else workflow.provider_name }}，使用 {{ workflow.model_name }}，可能计费。</label><button type="submit">生成或继续修订版</button></form>
+{% elif row.status == 'RUNNING' %}<p role="status">修订正在运行，或上一次提交结果尚未核对。请勿重复发送。</p>
+{% elif row.status == 'PAUSED' %}<p>修订已暂停。请先在工作流中查看原因、核对用量并恢复，再回此页手动继续。</p>{% endif %}
+{% endif %}
+{% if child and row.status in ['PAUSED','RUNNING'] %}<details><summary>处理上一次中断的提交</summary><p>只用于已停止的旧执行或已记录的异常，不会取消供应商任务，也不会把未知用量改成零。</p><form method="post" action="/revisions/{{ row.id }}/reconcile-run"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label><input type="checkbox" name="confirmed" value="yes" required>我已确认旧执行停止，并已核对服务商用量；允许解除中断回执，之后再手动继续。</label><button type="submit" class="secondary">记录核对结果（不调用模型）</button></form></details>{% endif %}
+</section>{% endif %}
+{% endblock %}

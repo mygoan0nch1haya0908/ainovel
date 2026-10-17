@@ -21,3 +21,4 @@ class Settings(BaseSettings):
     qwen_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     allow_real_qwen: bool = False
     provider_timeout_seconds: float = 120.0
+    memory_extraction_timeout_seconds: float = Field(default=600.0, gt=0, le=600, allow_inf_nan=False)

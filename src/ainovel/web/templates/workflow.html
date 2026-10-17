@@ -16,46 +16,33 @@
 <li{% if loop.index0 == progress_step %} aria-current="step"{% elif loop.index0 < progress_step %} class="done"{% endif %}>{{ loop.index }} · {{ label }}</li>
 {% endfor %}
 </ol>
-<section aria-labelledby="workflow-status-heading">
-  <h2 id="workflow-status-heading">当前状态</h2>
-  <p><strong>{{ workflow_labels.get(workflow.status, workflow.status) }}</strong> <span class="muted">{{ workflow.status }}</span></p>
-  {% if workflow.status in ["CANCELLED", "FAILED", "REJECTED"] %}<p class="notice error">本次生成已结束，不会继续自动生成。已有计划和正文（如有）仍保留在此页。请返回项目处理候选批次后，按需创建新任务。</p>{% endif %}
-  <p>Provider / 模型：{{ workflow.provider_name }} / {{ workflow.model_name }}</p>
-  {% if bound_profile %}<p>固定认证目标：{{ bound_profile.base_url }} · 模型 {{ bound_profile.model_name }} · 版本 {{ bound_profile.version_id }}。{{ '配置可用' if bound_profile.enabled else '配置已停用或撤销，后续模型调用会暂停' }}</p>{% endif %}
-  <p>计划章节：{{ workflow.requested_chapters }}；当前位置：{{ workflow.current_position }}</p>
-  {% if stage_context %}<p><a href="/stages/{{ stage_context.stage_id }}">返回剧情阶段</a> · 本批从已确认 {{ stage_context.confirmed_chapters }} 章后开始</p><ul>{% for node in stage_context.get('slots', stage_context.get('nodes', [])) %}<li>批内第 {{ node.ordinal }} 章 · 阶段第 {{ node.stage_ordinal }} 章 · 全书第 {{ node.book_ordinal }} 章{% if node.point_id %} · 剧情点 {{ node.point_id }} 的第 {{ node.point_ordinal }} 章{% else %} · {{ node.title }}{% endif %}</li>{% endfor %}</ul>{% endif %}
-  {% if is_paused or workflow.last_error_code %}
-  <details open>
-    <summary>最近的暂停 / 失败原因</summary>
-    <p>错误类别：{{ workflow.last_error_code or "未分类" }}</p>
-    <p>{{ workflow.last_error_detail or "没有可公开的详细信息" }}</p>
-    {% if workflow.last_error_code == "provider_protocol" and workflow.last_error_detail in [none, "provider returned an invalid response"] %}
-    <p>此记录未记录细分原因，无法追溯具体是格式、截断还是字数 / 内容校验失败。新增诊断只对更新后的调用生效，不会自动重试。</p>
-    {% endif %}
-  </details>
+<section id="workflow-next-step" aria-labelledby="workflow-action-heading" class="workflow-next-step">
+  <p class="eyebrow">本批创作 · {{ workflow.requested_chapters }} 章</p>
+  <h2 id="workflow-action-heading">下一步 · {% if workflow.status == 'PLANNING' %}生成本批写作计划{% elif workflow.status == 'AWAITING_PLAN_APPROVAL' %}阅读并确认本批计划{% elif workflow.status == 'GENERATING_CHAPTERS' %}按已确认计划生成正文{% elif workflow.status == 'AWAITING_CONTENT_APPROVAL' %}阅读并审阅正文{% else %}{{ workflow_labels.get(workflow.status, workflow.status) }}{% endif %}</h2>
+  {% if workflow.status == 'PLANNING' %}<p>阶段剧情安排决定“哪些剧情分配到哪些章”；本批写作计划进一步细化本次 {{ workflow.requested_chapters }} 章的目标与内容。生成本批计划后，还需你确认，才会进入正文创作。</p>
+  {% elif workflow.status == 'GENERATING_CHAPTERS' %}<p>本批写作计划已确认。下一步将生成或继续完成本批正文，并运行现有检查；完成后仍需你审阅批准，不会自动发布。</p><p><a href="#plan-heading">回看已确认的本批写作计划</a></p>
   {% endif %}
-</section>
-
-<section aria-labelledby="workflow-action-heading">
-  <h2 id="workflow-action-heading">下一步</h2>
   {% if can_run %}
   <form action="/workflows/{{ workflow.id }}/run" method="post">
     {% if bound_profile %}<label><input type="checkbox" name="provider_consent" value="yes" required>确认将小说设定、提纲与正文发送给 {{ bound_profile.base_url }}，使用 {{ bound_profile.model_name }}，可能收费。</label>{% endif %}
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">{{ run_label }}</button>
+    <button type="submit">{% if workflow.status == 'GENERATING_CHAPTERS' %}按已确认计划生成正文{% elif workflow.status == 'PLANNING' %}生成本批写作计划{% else %}{{ run_label }}{% endif %}</button>
   </form>
   <p class="muted">点击后运行至下一次作者确认；模型调用可能收费，请等待响应，不要重复提交。</p>
   {% elif workflow.status == "AWAITING_PLAN_APPROVAL" %}
-  <p>请先阅读下方计划。确认计划不会调用模型，之后还需点击“生成正文”。</p>
-  <form action="/workflows/{{ workflow.id }}/plan/approve" method="post" data-confirm="确认采用下方计划？此操作不会调用模型。">
+  <p>本批计划已生成，尚未开始写正文。请先阅读并确认；此次确认不调用模型，确认后页面将显示“按已确认计划生成正文”。</p>
+  {% include '_workflow_plan.html' %}
+  <form action="/workflows/{{ workflow.id }}/plan/approve" method="post" data-confirm="确认采用此计划？此操作不会调用模型。">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit">确认计划（不会调用模型）</button>
   </form>
+  <details class="secondary-actions"><summary>计划不合适？填写意见并驳回</summary>
   <form action="/workflows/{{ workflow.id }}/plan/reject" method="post" data-confirm="确认驳回此计划？">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <p><label for="plan-reject-reason">驳回原因</label><input id="plan-reject-reason" name="reason" required></p>
-    <button type="submit">驳回计划</button>
+    <button type="submit" class="secondary">驳回计划</button>
   </form>
+  </details>
   {% elif can_resume %}
   <form action="/workflows/{{ workflow.id }}/resume" method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -65,22 +52,23 @@
   <p>候选批次已准备好，等待作者审批。</p>
   <form action="/workflows/{{ workflow.id }}/reconcile" method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">同步候选审批结果</button>
+    <button type="submit" class="secondary">同步候选审批结果</button>
   </form>
   {% else %}
   <p>当前状态没有可用的作者操作。</p>
   {% endif %}
   {% if candidate_batch_id %}
-  <p><a class="button secondary" href="/batches/{{ candidate_batch_id }}">查看正文并审阅批次</a></p>
+  <p><a class="button" href="/batches/{{ candidate_batch_id }}">{% if workflow.status == 'AWAITING_CONTENT_APPROVAL' %}阅读并审阅正文{% else %}查看正文并审阅批次{% endif %}</a></p>
   <p><a href="/projects/{{ project.id }}#batch-{{ candidate_batch_id }}">返回项目批次列表</a></p>
   {% endif %}
   {% if can_cancel %}
   <form action="/workflows/{{ workflow.id }}/cancel" method="post" data-confirm="确认取消此暂停工作流？工件与审计将保留，项目可重新启动生成。">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">取消暂停工作流</button>
+    <button type="submit" class="secondary">取消暂停工作流</button>
   </form>
   {% endif %}
 </section>
+{% include '_workflow_status.html' %}
 
 {% set failed_attempts = attempt_rows | selectattr('attempt.status', 'equalto', 'FAILED') | list %}
 {% if failed_attempts %}
@@ -97,12 +85,8 @@
 </section>
 {% endif %}
 
-{% if plan_chapters %}
-<section aria-labelledby="plan-heading">
-  <h2 id="plan-heading">批次计划</h2>
-  {% if workflow.generation_version == 2 %}<p class="muted">v2 正文会按场景目标生成，并在进入摘要前执行章节覆盖检查；检查结果仍须作者审阅。</p>{% endif %}
-  <ol>{% for chapter in plan_chapters %}<li><strong>{{ chapter.title }}</strong>（第 {{ chapter.ordinal }} 章）<br>目标：{{ chapter.goal }}<br>结尾悬念：{{ chapter.ending_hook }}{% if chapter.scenes %}<br>场景目标：<ol>{% for scene in chapter.scenes %}<li>场景 {{ scene.ordinal }} · 目标可见字符：{{ scene.target_characters }} · {{ scene.description }}</li>{% endfor %}</ol>{% endif %}</li>{% endfor %}</ol>
-</section>
+{% if plan_chapters and workflow.status != 'AWAITING_PLAN_APPROVAL' %}
+{% include '_workflow_plan.html' %}
 {% endif %}
 
 {% if coverage_rows %}

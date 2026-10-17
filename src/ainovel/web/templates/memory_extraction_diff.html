@@ -2,9 +2,10 @@
 {% block content %}
 <p><a href="/memory-extractions/{{ job.id }}">返回整理进度</a> · <a href="/projects/{{ job.project_id }}/memory">人工整理入口</a></p>
 <h1>候选记忆差异与人工修订</h1>
+{% for attempt in repairable %}<p class="notice"><a href="/memory-extractions/{{ job.id }}/repair/{{ attempt.id }}">修订已返回候选（不调用模型）</a></p>{% endfor %}
 {% for blocker in preview.blockers %}<p class="notice error">{{ blocker }}</p>{% endfor %}
 {% for conflict in preview.conflicts %}<p class="notice">{{ conflict }}</p>{% endfor %}
-{% set fields = [('text','记忆内容'),('kind','分类'),('source_refs','原文引用'),('entity_ids','人物或物品关联'),('point_ids','剧情点关联'),('effective_from','适用起始章'),('effective_until','适用结束章'),('reveal_from','最早揭示章'),('audience','知晓范围'),('author_locked','作者锁定'),('origin','来源方式')] %}
+{% set fields = [('text','记忆内容'),('kind','分类'),('scope','适用范围（全书／局部）'),('source_refs','原文引用'),('entity_ids','人物或物品关联'),('point_ids','剧情点关联'),('effective_from','适用起始章'),('effective_until','适用结束章'),('reveal_from','最早揭示章'),('audience','知晓范围'),('author_locked','作者锁定'),('origin','来源方式')] %}
 {% for change in preview.changes %}<details><summary>{{ change.kind }} · {{ change.after.kind }} · {{ change.entry_id }}</summary><table><thead><tr><th>字段</th><th>修改前</th><th>修改后</th></tr></thead><tbody>{% for key,label in fields %}{% if not change.before or change.before[key] != change.after[key] %}<tr><th>{{ label }}</th><td><pre>{{ change.before[key]|tojson(indent=2) if change.before else '无' }}</pre></td><td><pre>{{ change.after[key]|tojson(indent=2) }}</pre></td></tr>{% endif %}{% endfor %}</tbody></table></details>{% endfor %}
 <p>可修改文本、分类、剧情点、范围和author_locked（锁定）。已锁定项不能在此删除或覆盖；如需解锁，请回人工入口保存新版本后重新整理。</p>
 <form method="post" action="/memory-extractions/{{ job.id }}/merge">

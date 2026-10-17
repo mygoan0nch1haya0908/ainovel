@@ -485,7 +485,7 @@ def test_setup_to_candidate_flow_keeps_both_author_gates_and_readable_body(
         assert workflow.model_name == "qwen-flash"
         assert workflow.requested_chapters == 1
         assert workflow.status == "PLANNING"
-        assert workflow.planner_output_tokens == 4_000
+        assert workflow.planner_output_tokens == 16_000
         assert workflow.writer_output_tokens == 12_000
         assert workflow.summarizer_output_tokens == 4_000
         assert workflow.reviewer_output_tokens == 4_000
@@ -500,9 +500,16 @@ def test_setup_to_candidate_flow_keeps_both_author_gates_and_readable_body(
     plan_page = chapter_client.get(f"/workflows/{workflow_id}")
     assert "AWAITING_PLAN_APPROVAL" in plan_page.text
     assert "主角必须当面交出密信" in plan_page.text
+    assert plan_page.text.index('id="workflow-next-step"') < plan_page.text.index('aria-labelledby="workflow-status-heading"')
+    assert plan_page.text.index('id="plan-heading"') < plan_page.text.index(f'action="/workflows/{workflow_id}/plan/approve"')
+    assert f'action="/workflows/{workflow_id}/run"' not in plan_page.text
 
     assert post_action(chapter_client, workflow_id, "plan/approve").status_code == 303
     assert len(bounded_provider.requests) == 1
+    approved_page = chapter_client.get(f"/workflows/{workflow_id}")
+    assert "按已确认计划生成正文" in approved_page.text
+    assert f'action="/workflows/{workflow_id}/run"' in approved_page.text
+    assert f'action="/workflows/{workflow_id}/plan/approve"' not in approved_page.text
     assert post_action(chapter_client, workflow_id, "run").status_code == 303
     assert len(bounded_provider.requests) == 4
 
@@ -525,7 +532,7 @@ def test_setup_to_candidate_flow_keeps_both_author_gates_and_readable_body(
         for item in planner_context["items"]
     )
     assert [request.max_output_tokens for request in bounded_provider.requests] == [
-        4_000,
+        12_000,  # configured 16k, capped by this fake provider's 12k capacity
         12_000,
         4_000,
         4_000,
@@ -540,6 +547,7 @@ def test_setup_to_candidate_flow_keeps_both_author_gates_and_readable_body(
 
     candidate_page = chapter_client.get(f"/workflows/{workflow_id}")
     assert "AWAITING_CONTENT_APPROVAL" in candidate_page.text
+    assert "阅读并审阅正文" in candidate_page.text
     assert "候选章节正文" in candidate_page.text
     assert "密信之夜" in candidate_page.text
     assert "可见字符：4500" in candidate_page.text

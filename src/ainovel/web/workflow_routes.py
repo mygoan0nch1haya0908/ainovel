@@ -319,6 +319,11 @@ def run_workflow(
     _csrf: None = Depends(require_csrf),
 ) -> object:
     workflow = _workflow_row(session, workflow_id)
+    from ainovel.models import AuthorRevision
+    from ainovel.services.author_revisions import AuthorRevisionService
+    revision = session.scalar(select(AuthorRevision).where(AuthorRevision.child_workflow_id == workflow_id))
+    if revision and AuthorRevisionService(session).sync(revision.id).status != 'APPROVED':
+        return RedirectResponse(f'/revisions/{revision.id}', status_code=303)
     if workflow.model_profile_version_id and provider_consent != "yes":
         return _workflow_page(request, session, workflow_id, "请确认将小说内容发送给此版本目标服务商", 422)
     session.rollback()

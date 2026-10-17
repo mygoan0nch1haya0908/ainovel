@@ -22,8 +22,8 @@ CHAPTER_TEST_DATABASE_PATH = (
     / "chapter-test.db"
 )
 CHAPTER_TEST_BUDGETS = WorkflowBudgets(
-    planner_input=16_000,
-    planner_output=4_000,
+    planner_input=64_000,
+    planner_output=16_000,
     writer_input=32_000,
     writer_output=12_000,
     summarizer_input=16_000,

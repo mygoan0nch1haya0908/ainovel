@@ -32,6 +32,7 @@
 <label>保留的精简内容<textarea name="text_{{ loop.index0 }}" rows="3"></textarea></label>
 <label>用途<select name="kind_{{ loop.index0 }}"><option value="rule">全局规则（每次必带）</option><option value="character">人物状态</option><option value="fact">局部事实</option><option value="foreshadowing">伏笔</option><option value="summary">剧情结果摘要</option></select></label>
 <label>相关剧情点（逗号分隔；局部资料请填写）<input name="points_{{ loop.index0 }}" placeholder="规划版本ID:p1"></label>
+<label>适用范围<select name="scope_{{ loop.index0 }}"><option value="">按分类默认（规则全局，其他局部）</option><option value="global">全书适用（例如世界观背景）</option><option value="local">局部适用（需关联或结束章号）</option></select></label>
 <label>相关人物或物品 ID（逗号分隔）<input name="entities_{{ loop.index0 }}"></label>
 <label><input type="checkbox" name="locked_{{ loop.index0 }}" value="yes">作者锁定：AI 更新不得覆盖</label>
 <label>知晓范围<select name="audience_{{ loop.index0 }}"><option value="author_only">仅作者规划，不代表人物知情</option><option value="narratable">允许在适用章节叙述</option></select></label>

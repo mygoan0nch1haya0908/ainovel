@@ -222,7 +222,7 @@ class StoryMemoryService:
         if not entries:
             missing.append('uncovered rules / 约束卡不能为空')
         for entry in entries:
-            if entry.kind != 'rule' and not entry.point_ids and not entry.entity_ids and entry.effective_until is None:
+            if entry.scope == 'local' and not entry.point_ids and not entry.entity_ids and entry.effective_until is None:
                 missing.append('unclassified local memory / 局部记忆需要剧情点、人物或有限章节范围')
         return missing
 

@@ -30,6 +30,8 @@ class StoryMemoryEntry(TimestampMixin, Base):
     project_id: Mapped[str] = mapped_column(ForeignKey('novel_projects.id'))
     source_key: Mapped[str] = mapped_column(String(255))
     kind: Mapped[str] = mapped_column(String(32))
+    scope: Mapped[str] = mapped_column(String(16), default=lambda ctx: 'global'
+        if ctx.get_current_parameters().get('kind') == 'rule' else 'local')
     text: Mapped[str] = mapped_column(Text)
     source_refs: Mapped[list] = mapped_column(JSON)
     entity_ids: Mapped[list] = mapped_column(JSON, default=list)

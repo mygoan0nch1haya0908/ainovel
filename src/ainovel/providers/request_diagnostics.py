@@ -122,7 +122,7 @@ def trace_request(request, base_url, api_key, *, messages=None, response_format=
               'message_count': len(messages), **{k + '_chars': v for k, v in chars.items()},
               'total_chars': sum(chars.values()), 'estimated_input_tokens': ConservativeEstimator().estimate(''.join(m['content'] for m in messages)),
               'token_count_kind': 'conservative_estimate_not_tokenizer',
-              'max_output_tokens': request.max_output_tokens, 'timeout_seconds': min(request.timeout_seconds, 180),
+              'max_output_tokens': request.max_output_tokens, 'timeout_seconds': request.timeout_seconds,
               'temperature': None, 'tools_enabled': False, 'tool_count': 0, 'response_format': response_format}
     operation = operation_context.get() or request.metadata.get('workflow_id') or request.metadata.get('roadmap_id')
     before['operation_id'] = operation if isinstance(operation,str) and re.fullmatch(r'[a-f0-9-]{36}',operation) else None

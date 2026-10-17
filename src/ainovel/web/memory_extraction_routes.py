@@ -10,6 +10,22 @@ from ainovel.services.memory_extraction import MemoryExtractionService
 from ainovel.services.memory_extraction_merge import MemoryExtractionMergeService
 from ainovel.web.routes import templates
 from ainovel.web.security import require_csrf, csrf_token
+from ainovel.config import Settings
+from ainovel.agents.memory_extraction_contracts import ExtractionResult
+from ainovel.services.memory_extraction_repair import MemoryExtractionRepairService, effective_result
+
+
+def repairable_attempts(session, job):
+    attempts = session.scalars(select(MemoryExtractionAttempt).join(MemoryExtractionChunk,
+        MemoryExtractionChunk.id == MemoryExtractionAttempt.chunk_id).where(MemoryExtractionChunk.job_id == job.id)).all()
+    result = []
+    for attempt in attempts:
+        try:
+            MemoryExtractionRepairService(session).candidate(job.id, attempt.id)
+            result.append(attempt)
+        except ValueError:
+            pass
+    return result
 
 router = APIRouter()
 
@@ -44,7 +60,10 @@ def page(job_id: str, request: Request, session: Session = Depends(get_session))
         .order_by(MemoryExtractionAttempt.created_at)).all()
     return templates.TemplateResponse(request=request, name='memory_extraction.html', context=dict(
         job=job, chunks=chunks, auth=auth, attempts=attempts, authorization_id=str(uuid4()),
-        output_budget=sum(c.snapshot['request']['max_output_tokens'] for c in chunks if c.status not in ('SUCCEEDED', 'REUSED')),
+        next_timeout_seconds=Settings().memory_extraction_timeout_seconds,
+        repairable=repairable_attempts(session, job),
+        repaired_chunk_ids=[c.id for c in chunks if c.status == 'FAILED' and effective_result(session, c) is not None],
+        output_budget=sum(c.snapshot['request']['max_output_tokens'] for c in chunks if effective_result(session, c) is None),
         csrf_token=csrf_token(request)))
 
 
@@ -57,6 +76,7 @@ def diff(job_id: str, request: Request, session: Session = Depends(get_session))
         raise HTTPException(422, '候选来源校验未通过，请重新整理') from None
     return templates.TemplateResponse(request=request, name='memory_extraction_diff.html', context=dict(
         job=job, preview=preview, entries_json=json.dumps(preview['entries'], ensure_ascii=False, indent=2),
+        repairable=repairable_attempts(session, job),
         csrf_token=csrf_token(request)))
 
 
@@ -96,3 +116,61 @@ def action(job_id: str, action: str, request: Request, project_id: str = Form(..
     if action == 'step' and 'application/json' in request.headers.get('accept', ''):
         return JSONResponse(dict(status=job.status, revision=job.revision))
     return RedirectResponse(f'/memory-extractions/{job_id}', 303)
+
+
+def repair_page(request, job, attempt, result, preview=None):
+    return templates.TemplateResponse(request=request, name='memory_extraction_repair.html', context=dict(
+        job=job, attempt=attempt, result=result, preview=preview,
+        result_json=json.dumps(result, ensure_ascii=False, indent=2), csrf_token=csrf_token(request)))
+
+
+@router.get('/memory-extractions/{job_id}/repair/{attempt_id}')
+def repair_get(job_id: str, attempt_id: str, request: Request, session: Session = Depends(get_session)):
+    task(session, job_id)
+    try:
+        job, chunk, attempt = MemoryExtractionRepairService(session).candidate(job_id, attempt_id)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    return repair_page(request, job, attempt, attempt.rejected_result)
+
+
+@router.post('/memory-extractions/{job_id}/repair/{attempt_id}/{action}', dependencies=[Depends(require_csrf)])
+async def repair_post(job_id: str, attempt_id: str, action: str, request: Request,
+                      session: Session = Depends(get_session)):
+    form = await request.form()
+    job = task(session, job_id, str(form.get('project_id', '')))
+    if action not in ('preview', 'apply'):
+        raise HTTPException(404, '操作不存在')
+    try:
+        revision = int(str(form.get('revision', '')))
+        if revision != job.revision:
+            raise ValueError('任务已变化，请刷新重新预览')
+        raw = str(form.get('result_json', ''))
+        if len(raw.encode('utf-8')) > 262144:
+            raise ValueError('候选超过 256 KiB，请精简后再预览')
+        result = json.loads(raw)
+        if not isinstance(result, dict) or not isinstance(result.get('entries'), list):
+            raise ValueError('候选需要 entries 列表与 unresolved 列表')
+        for index, entry in enumerate(result['entries']):
+            scope = form.get(f'scope_{index}', '')
+            if scope:
+                if not isinstance(entry, dict) or scope not in ('global', 'local'):
+                    raise ValueError('适用范围无效')
+                entry['scope'] = scope
+        try:
+            ExtractionResult.model_validate(result)
+        except ValueError:
+            raise ValueError('候选字段或类型无效，请检查各条目的分类、内容与原文引用') from None
+        service = MemoryExtractionRepairService(session)
+        if action == 'apply':
+            if form.get('author_confirm') != 'yes':
+                raise ValueError('请确认已核对差异；不会自动批准记忆')
+            service.apply(job_id, attempt_id, revision, str(form.get('fingerprint', '')), result, 'author')
+            return RedirectResponse(f'/memory-extractions/{job_id}/diff', 303)
+        p = service.preview(job_id, attempt_id, result)
+        return repair_page(request, job, session.get(MemoryExtractionAttempt, attempt_id), result, p)
+    except (ValueError, TypeError, RecursionError) as error:
+        session.rollback()
+        # JSON parser details may include source text; never echo them as diagnostics.
+        message = '候选 JSON 无效，请检查格式' if isinstance(error, (json.JSONDecodeError, RecursionError)) else str(error)
+        raise HTTPException(422, message) from None

@@ -86,6 +86,7 @@ async def create_card(project_id: str, request: Request, session: Session = Depe
                 if not text:
                     continue
                 entries.append(dict(kind=form.get(f'kind_{index}', 'rule'), text=text, source_refs=[source['ref']],
+                    **({'scope': form[f'scope_{index}']} if form.get(f'scope_{index}') else {}),
                     point_ids=[s.strip() for s in str(form.get(f'points_{index}', '')).split(',') if s.strip()],
                     entity_ids=[s.strip() for s in str(form.get(f'entities_{index}', '')).split(',') if s.strip()],
                     audience=form.get(f'audience_{index}', 'author_only'), author_locked=form.get(f'locked_{index}') == 'yes'))

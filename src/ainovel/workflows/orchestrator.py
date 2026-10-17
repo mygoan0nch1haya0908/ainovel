@@ -182,6 +182,17 @@ class WorkflowOrchestrator:
             return self._current_result(workflow_id)
         if claim.kind == "CREATING_CANDIDATE_BATCH":
             return self._create_candidate_batch(claim)
+        if claim.kind == 'WRITING':
+            from ainovel.services.revision_inheritance import reuse_unselected_chapter
+            try:
+                with self._session_factory() as session:
+                    if reuse_unselected_chapter(session, claim, self._worker_id, self._clock.now()):
+                        return self._current_result(workflow_id)
+            except RequiredContextOverflow as error:
+                with self._session_factory() as session:
+                    WorkflowService(session, clock=self._clock).pause_context_overflow(
+                        claim.id, self._worker_id, error, claim_revision=claim.revision)
+                return self._current_result(workflow_id)
         budget_service = self._workflow_service()
         try:
             if not budget_service.preflight_model_budget(
@@ -546,6 +557,15 @@ class WorkflowOrchestrator:
         step: WorkflowStep,
         *, readonly: bool = False,
     ) -> dict[str, object]:
+        from ainovel.services.revision_context import build_revision_input
+        payload = self._base_task_payload(session, workflow, step, readonly=readonly)
+        revision = build_revision_input(session, workflow.id, _ROLE_BY_STEP.get(step.kind), step.ordinal)
+        if revision is not None:
+            payload['author_revision'] = revision
+        return payload
+
+    @classmethod
+    def _base_task_payload(self, session, workflow, step, *, readonly=False):
         if step.kind == "PLANNING":
             project = session.get(NovelProject, workflow.project_id)
             constitution = (
@@ -717,7 +737,9 @@ class WorkflowOrchestrator:
             )
         )
         if decision is None:
-            raise ValueError("batch plan has not been approved")
+            from ainovel.services.revision_inheritance import approved_plan_evidence
+            if not approved_plan_evidence(session, workflow_id, artifact):
+                raise ValueError("batch plan has not been approved")
         return artifact
 
     @classmethod

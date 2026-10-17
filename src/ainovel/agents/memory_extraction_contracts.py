@@ -1,6 +1,7 @@
 from copy import deepcopy
 from uuid import NAMESPACE_URL, uuid5
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Literal
 from ainovel.agents.memory_contracts import MemoryEntryInput
 
 
@@ -23,6 +24,7 @@ class ExtractionReference(BaseModel):
 class ExtractionEntry(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: str
+    scope: Literal['global', 'local'] = 'local'
     text: str = Field(min_length=1)
     references: list[ExtractionReference] = Field(min_length=1)
     entity_ids: list[str] = Field(default_factory=list)
@@ -32,6 +34,11 @@ class ExtractionEntry(BaseModel):
     reveal_from: int | None = None
     audience: str = 'author_only'
     replaces_entry_id: str | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def legacy_scope(cls, value):
+        return MemoryEntryInput.legacy_scope(value)
 
 
 class ExtractionResult(BaseModel):

@@ -193,6 +193,8 @@ def create_app(
 
     app.include_router(web_router)
     app.include_router(workflow_router)
+    from ainovel.web.revision_routes import router as revision_router
+    app.include_router(revision_router)
     app.include_router(memory_router)
     app.include_router(memory_extraction_router)
     app.include_router(stage_router)

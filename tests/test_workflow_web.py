@@ -156,7 +156,7 @@ def post_workflow_action(
 def test_workflow_uses_stage_specific_actions_and_empty_preview(client, workflow):
     page = client.get(f'/workflows/{workflow.id}')
     assert 'aria-label="创作进度"' in page.text
-    assert '生成章节计划</button>' in page.text
+    assert '生成本批写作计划</button>' in page.text
     assert '尚未生成正文' in page.text
     post_workflow_action(client, workflow.id, 'run')
     page = client.get(f'/workflows/{workflow.id}')

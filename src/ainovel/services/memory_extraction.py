@@ -1,7 +1,11 @@
 """Serial, explicitly authorized extraction. Every dispatch has a durable attempt."""
 from datetime import datetime, timezone
 from copy import deepcopy
+import json
 from uuid import uuid4
+from ainovel.config import Settings
+from ainovel.providers.llm_diagnostic import diagnostic_for_error, public_diagnostic
+from ainovel.services.memory_validation import MemoryValidationError, MESSAGES
 from sqlalchemy import select, update
 from ainovel.models import (MemoryCardVersion, MemoryExtractionJob, MemoryExtractionChunk,
     MemoryExtractionAuthorization, MemoryExtractionAttempt, AuditEvent)
@@ -46,7 +50,8 @@ class MemoryExtractionService:
         if not view.enabled or view.revoked:
             raise ValueError('模型档案不可用')
         return dict(model=view.model_name, version_id=view.version_id, context_limit=view.context_limit,
-                    output_limit=view.output_limit, base_url=view.base_url, timeout_seconds=120)
+                    output_limit=view.output_limit, base_url=view.base_url,
+                    timeout_seconds=Settings().memory_extraction_timeout_seconds)
 
     def current(self, job):
         card = self.latest_card(job.project_id)
@@ -97,10 +102,27 @@ class MemoryExtractionService:
             raise ValueError('任务或资料已变化，不能授权；请重新准备或核对中断')
         if any(c.status in ('RUNNING', 'UNKNOWN') for c in self.chunks(job_id)):
             raise ValueError('请先核对中断请求')
-        self.profile(job.model_profile_version_id)
+        profile = self.profile(job.model_profile_version_id)
+        timeout = profile['timeout_seconds']
+        old_timeout = job.snapshot['profile'].get('timeout_seconds', 120)
         for chunk in self.chunks(job_id):
+            from ainovel.services.memory_extraction_repair import effective_result
+            if effective_result(self.session, chunk) is not None:
+                continue
+            if chunk.status in ('PENDING', 'FAILED') and chunk.snapshot['request']['timeout_seconds'] != timeout:
+                snapshot = deepcopy(chunk.snapshot)
+                snapshot['request']['timeout_seconds'] = timeout
+                snapshot['cache_key'] = digest({'previous': chunk.cache_key, 'timeout_seconds': timeout})
+                chunk.snapshot, chunk.cache_key = snapshot, snapshot['cache_key']
             if chunk.status == 'FAILED':
                 chunk.status = 'PENDING'
+        snapshot = deepcopy(job.snapshot)
+        snapshot['profile']['timeout_seconds'] = timeout
+        job.snapshot = snapshot
+        if old_timeout != timeout:
+            self.session.add(AuditEvent(id=str(uuid4()), project_id=job.project_id, entity_type='memory_extraction',
+                entity_id=job.id, action='memory_extraction_timeout_updated', actor=actor,
+                details={'previous_timeout_seconds': old_timeout, 'timeout_seconds': timeout}))
         job.status, job.revision = 'READY', job.revision + 1
         auth = MemoryExtractionAuthorization(id=authorization_id, job_id=job.id, job_revision=job.revision)
         self.session.add(auth)
@@ -143,13 +165,15 @@ class MemoryExtractionService:
         auth.calls_used += 1
         auth.reserved_output_tokens += request.max_output_tokens
         attempt = MemoryExtractionAttempt(id=attempt_id, chunk_id=chunk.id, authorization_id=auth.id,
-            status='RUNNING', started_at=datetime.now(timezone.utc))
+            status='RUNNING', started_at=datetime.now(timezone.utc),
+            diagnostic={'timeout_seconds': request.timeout_seconds, 'max_output_tokens': request.max_output_tokens})
         self.session.add(attempt)
         self.session.commit()
-        response, result, error_code = None, None, None
+        response, result, error_code, diagnostic = None, None, None, None
         try:
             run = AgentRunner().run_with_response(provider, request, ExtractionResult)
             response, result = run.response, run.result.model_dump()
+            diagnostic = public_diagnostic(response.diagnostic)
             from ainovel.services.memory_extraction_merge import validate_chunk_result
             validate_chunk_result(chunk.snapshot, result)
             if ((response.input_tokens is not None and response.input_tokens > request.max_input_tokens)
@@ -159,6 +183,32 @@ class MemoryExtractionService:
             response = getattr(error, 'response', None) or response
             result = None
             error_code = safe_failure_code(error)
+            if isinstance(error, MemoryValidationError) or (error_code == 'unknown' and response is not None):
+                error_code = error.code if isinstance(error, MemoryValidationError) else 'memory_internal_error'
+                diagnostic = {**(public_diagnostic(response.diagnostic) or {}),
+                    'error_code': error_code, 'error_category': 'memory_validation',
+                    'error_subtype': error_code, 'error_layer': 'local_memory_validator',
+                    'error_summary': MESSAGES[error_code], 'confidence': 'high',
+                    'validation_entry_index': error.index if isinstance(error, MemoryValidationError) else None,
+                    'exception_type': type(error).__name__ if type(error).__name__ in
+                        {'MemoryValidationError','ValidationError','ValueError','TypeError','KeyError','AttributeError'} else 'InternalError',
+                    'recommended_actions': ['核对隔离候选中的引用、剧情点及条目范围；未自动重试，不是供应商账户错误。']}
+            else:
+                diagnostic = diagnostic_for_error(error)
+        if response is not None:
+            diagnostic = {**(diagnostic or {}), 'actual_prompt_tokens': response.input_tokens,
+                'completion_tokens': response.output_tokens,
+                'usage_known': response.input_tokens is not None and response.output_tokens is not None,
+                'total_tokens': response.input_tokens + response.output_tokens
+                    if response.input_tokens is not None and response.output_tokens is not None else None}
+        rejected = None
+        if error_code and response is not None and isinstance(response.structured, dict):
+            try:
+                encoded = json.dumps(response.structured, ensure_ascii=False, allow_nan=False)
+                if len(encoded.encode('utf-8')) <= 262144:
+                    rejected = json.loads(encoded)
+            except (ValueError, TypeError, RecursionError):
+                pass
         job = self.lock(job_id)
         chunk = self.session.get(MemoryExtractionChunk, chunk.id)
         attempt = self.session.get(MemoryExtractionAttempt, attempt_id)
@@ -169,12 +219,16 @@ class MemoryExtractionService:
         attempt.status, attempt.error_code, attempt.ended_at = chunk.status, error_code, datetime.now(timezone.utc)
         attempt.input_tokens = response.input_tokens if response else None
         attempt.output_tokens = response.output_tokens if response else None
+        attempt.rejected_result = rejected
+        attempt.diagnostic = {**(diagnostic or {}), 'timeout_seconds': request.timeout_seconds,
+                              'max_output_tokens': request.max_output_tokens,
+                              'rejected_result_saved': rejected is not None}
         job.error_code = error_code
         if job.status != 'CANCELLED':
             job.status = 'PAUSED' if error_code or auth.calls_used >= 8 else 'READY'
             if not self.current(job):
                 job.status = 'STALE'
-            elif all(c.status in ('SUCCEEDED', 'REUSED') for c in self.chunks(job_id)):
+            elif all(self.completed(c) for c in self.chunks(job_id)):
                 job.status = 'NEEDS_REVIEW'
         if job.status != 'READY':
             auth.status = 'CLOSED'
@@ -182,6 +236,10 @@ class MemoryExtractionService:
         ProjectLLMGuard.release(self.session, job.project_id, attempt_id)
         self.session.commit()
         return job
+
+    def completed(self, chunk):
+        from ainovel.services.memory_extraction_repair import effective_result
+        return effective_result(self.session, chunk) is not None
 
     def cancel(self, job_id, expected_revision, actor):
         job = self.lock(job_id)

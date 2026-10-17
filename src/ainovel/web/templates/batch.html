@@ -23,4 +23,5 @@
 </section>
 {% endif %}
 <section><h2>审阅操作</h2>{% include "_batch_actions.html" %}</section>
+{% if source_workflow and batch.status in ['ready_for_review', 'rejected'] and chapters %}<p><a class="button secondary" href="/batches/{{ batch.id }}/revisions/new">按意见修改候选正文</a></p>{% endif %}
 {% endblock %}

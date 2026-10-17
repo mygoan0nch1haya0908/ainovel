@@ -2,6 +2,8 @@
 from copy import deepcopy
 from uuid import uuid5, NAMESPACE_URL
 from sqlalchemy import update
+from pydantic import ValidationError
+from ainovel.services.memory_validation import MemoryValidationError
 from ainovel.agents.memory_contracts import MemoryEntryInput
 from ainovel.agents.memory_extraction_contracts import ExtractionResult
 from ainovel.models import MemoryCardVersion, NovelProject
@@ -18,25 +20,30 @@ def validate_chunk_result(chunk: dict, result: dict) -> dict:
     for index, item in enumerate(parsed.entries):
         refs = []
         for citation in item.references:
-            if citation.source_id != chunk['source_id'] or not start <= citation.start < citation.end <= end:
-                raise ValueError('模型引用超出本块来源范围')
+            if citation.source_id != chunk['source_id']:
+                raise MemoryValidationError('memory_reference_source', index)
+            if not start <= citation.start < citation.end <= end:
+                raise MemoryValidationError('memory_reference_range', index)
             refs.append({**ref, 'excerpt_start': citation.start, 'excerpt_end': citation.end})
             spans.append((citation.start, citation.end))
         ident = item.replaces_entry_id
         if ident and ident not in existing:
-            raise ValueError('模型修改了未提供的记忆身份')
+            raise MemoryValidationError('memory_entry_identity', index)
         if ident and existing[ident]['author_locked']:
             conflicts.append(f'作者锁定条目保留，AI修改未采用：{ident}')
             continue
         entry = item.model_dump(exclude={'references', 'replaces_entry_id'})
         entry.update(source_refs=refs, entry_id=ident or str(uuid5(NAMESPACE_URL,
             f"ainovel:extraction:{chunk['cache_key']}:{index}")), origin='ai', author_locked=False)
-        value = MemoryEntryInput.model_validate(entry).model_dump()
+        try:
+            value = MemoryEntryInput.model_validate(entry).model_dump()
+        except ValidationError:
+            raise MemoryValidationError('memory_entry_schema', index) from None
         allowed = {p['point_id'] for p in chunk['request']['input_payload']['plot_points']}
         if any(p not in allowed for p in value['point_ids']):
-            raise ValueError('未知剧情点关联')
-        if value['kind'] != 'rule' and not value['point_ids'] and not value['entity_ids'] and value['effective_until'] is None:
-            raise ValueError('局部记忆缺少适用范围')
+            raise MemoryValidationError('memory_point_unknown', index)
+        if value['scope'] == 'local' and not value['point_ids'] and not value['entity_ids'] and value['effective_until'] is None:
+            raise MemoryValidationError('memory_scope_missing', index)
         entries.append(value)
     covered = start
     for left, right in sorted(spans):
@@ -55,16 +62,18 @@ class MemoryExtractionMergeService:
 
     def preview(self, job_id):
         job = self.tasks.get(job_id)
-        entries = {e['entry_id']: deepcopy(e) for e in job.snapshot['base']}
+        entries = {e['entry_id']: MemoryEntryInput.model_validate(e).model_dump() for e in job.snapshot['base']}
         proposed = {}
         blockers, conflicts = [], []
         if not self.tasks.current(job):
             blockers.append('来源或基础卡已更新，请重新准备')
         for chunk in self.tasks.chunks(job_id):
-            if chunk.status not in ('SUCCEEDED', 'REUSED'):
+            from ainovel.services.memory_extraction_repair import effective_result
+            candidate = effective_result(self.session, chunk)
+            if candidate is None:
                 blockers.append(f'第{chunk.ordinal + 1}块尚未成功')
                 continue
-            result = validate_chunk_result(chunk.snapshot, chunk.result)
+            result = validate_chunk_result(chunk.snapshot, candidate)
             blockers.extend(result['unresolved'])
             conflicts.extend(result['conflicts'])
             for entry in result['entries']:
@@ -76,7 +85,7 @@ class MemoryExtractionMergeService:
                 else:
                     proposed[entry['entry_id']] = entry
                     entries[entry['entry_id']] = entry
-        base = {e['entry_id']: e for e in job.snapshot['base']}
+        base = {e['entry_id']: MemoryEntryInput.model_validate(e).model_dump() for e in job.snapshot['base']}
         keys = ('source_type', 'source_id', 'source_version', 'content_hash', 'field_path')
         active = {tuple(s['ref'][k] for k in keys) for s in StoryMemoryService(self.session).sources(job.project_id)}
         managed = {'constitution', 'outline_node', 'stage_architecture', 'stage_roadmap'}
@@ -112,7 +121,7 @@ class MemoryExtractionMergeService:
         if (set(ids) & set(preview['obsolete_ids'])) - retained:
             raise ValueError('旧来源已替换：请逐项明确保留，或从候选中删除')
         for previous in job.snapshot['base']:
-            if previous['author_locked'] and not any(e.model_dump() == previous for e in values):
+            if previous['author_locked'] and not any(e.model_dump() == MemoryEntryInput.model_validate(previous).model_dump() for e in values):
                 raise ValueError('不能覆盖或删除锁定条目；请通过人工编辑另建版本')
         memory = StoryMemoryService(self.session)
         card = memory.create_card(job.project_id, values, actor)

@@ -27,6 +27,40 @@ class ExtractionProvider:
             None, 'test', 100, 50, 1)
 
 
+def test_extraction_timeout_config_and_old_authorization_refresh(session, ready_project, monkeypatch):
+    from copy import deepcopy
+    service, job, auth = extraction_fixture(session, ready_project)
+    assert service.chunks(job.id)[0].snapshot['request']['timeout_seconds'] == 600
+    chunk = service.chunks(job.id)[0]
+    snapshot = deepcopy(chunk.snapshot)
+    snapshot['request']['timeout_seconds'] = 120
+    chunk.snapshot = snapshot
+    session.commit()
+    def timeout():
+        raise ProviderTimeout(source='client', phase='response_body', http_status=200)
+    service.run_next(job.id, auth, ExtractionProvider(timeout))
+    old = session.scalar(select(MemoryExtractionAttempt))
+    assert old.diagnostic['timeout_seconds'] == 120
+    monkeypatch.setenv('AINOVEL_MEMORY_EXTRACTION_TIMEOUT_SECONDS', '450')
+    service.authorize(job.id, job.revision, str(uuid4()), 'author')
+    assert service.chunks(job.id)[0].snapshot['request']['timeout_seconds'] == 450
+    assert old.diagnostic['timeout_seconds'] == 120
+    assert old.input_tokens is None
+
+
+def test_extraction_failure_retains_safe_diagnostic(session, ready_project):
+    service, job, auth = extraction_fixture(session, ready_project)
+    def timeout():
+        error = ProviderTimeout(source='client', phase='response_body', http_status=200)
+        error.diagnostic = {'http_status': 200, 'elapsed_seconds': 599.9, 'api_key': 'PRIVATE', 'raw_content': 'PRIVATE'}
+        raise error
+    service.run_next(job.id, auth, ExtractionProvider(timeout))
+    attempt = session.scalar(select(MemoryExtractionAttempt))
+    assert attempt.diagnostic['http_status'] == 200
+    assert attempt.diagnostic['elapsed_seconds'] == 599.9
+    assert 'PRIVATE' not in str(attempt.diagnostic)
+
+
 def extraction_fixture(session, project):
     from ainovel.services.memory_extraction import MemoryExtractionService
     ProjectService(session).add_constitution(project.id, {'rule': '\n\n'.join(f'规则{i}' for i in range(9))}, True)

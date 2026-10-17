@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% block content %}
+<p><a href="/memory-extractions/{{ job.id }}">返回整理进度</a></p>
+<h1>修订已返回候选（不调用模型）</h1>
+<p>只修改副本，不覆盖失败记录和用量。预览通过并确认后进入候选审核；不会自动导入或批准记忆。</p>
+{% if attempt.diagnostic and attempt.diagnostic.validation_entry_index is defined and attempt.diagnostic.validation_entry_index is not none %}<p class="notice">上次检查停在第 {{ attempt.diagnostic.validation_entry_index + 1 }} 条。修订后仍会检查全部内容与来源覆盖。</p>{% endif %}
+{% if preview %}
+<h2>修改前／修改后</h2>
+{% for blocker in preview.blockers %}<p class="notice error">{{ blocker }}</p>{% endfor %}
+{% for entry in preview.after.entries %}
+{% set before = preview.before.entries[loop.index0] if loop.index0 < preview.before.entries|length else none %}
+{% if before != entry %}<details open><summary>第 {{ loop.index }} 条的修改</summary><p>修改前</p><pre>{{ before|tojson(indent=2) }}</pre><p>修改后</p><pre>{{ entry|tojson(indent=2) }}</pre></details>{% endif %}
+{% endfor %}
+{% if preview.before.entries|length > preview.after.entries|length %}<p class="notice">条目数量减少，请核对高级 JSON 中删除的内容及来源覆盖。</p>{% endif %}
+{% if preview.before.unresolved != preview.after.unresolved %}<p>待确认问题修改前</p><pre>{{ preview.before.unresolved|tojson }}</pre><p>修改后</p><pre>{{ preview.after.unresolved|tojson }}</pre>{% endif %}
+{% endif %}
+<form method="post" action="/memory-extractions/{{ job.id }}/repair/{{ attempt.id }}/preview">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="project_id" value="{{ job.project_id }}"><input type="hidden" name="revision" value="{{ job.revision }}">
+<h2>适用范围</h2><p>世界观背景可选“全书适用”；局部事实需要剧情点、实体或结束章号。全书适用不会解除秘密揭示限制。</p>
+{% for entry in result.entries %}<details {% if attempt.diagnostic and attempt.diagnostic.validation_entry_index == loop.index0 %}open{% endif %}><summary>第 {{ loop.index }} 条 · {{ entry.kind }} · {{ entry.text[:65] }}</summary><p>{{ entry.text }}</p><label>适用范围<select name="scope_{{ loop.index0 }}"><option value="">保持当前：{{ entry.scope if entry.scope is defined else ('global' if entry.kind == 'rule' else 'local') }}</option><option value="global">全书适用</option><option value="local">局部适用</option></select></label></details>{% endfor %}
+<details><summary>高级编辑：完整候选 JSON</summary><p>若同时修改范围下拉框，下拉框将覆盖该条 JSON 中的 scope。</p><textarea name="result_json" rows="24">{{ result_json }}</textarea></details>
+<button>本地校验并预览差异（不调用模型）</button></form>
+{% if preview and not preview.blockers %}<form method="post" action="/memory-extractions/{{ job.id }}/repair/{{ attempt.id }}/apply">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="project_id" value="{{ job.project_id }}"><input type="hidden" name="revision" value="{{ job.revision }}"><input type="hidden" name="fingerprint" value="{{ preview.fingerprint }}"><textarea name="result_json" hidden>{{ result_json }}</textarea>
+<label><input type="checkbox" name="author_confirm" value="yes" required>我已核对以上差异，保存本地修订并进入候选审核（不是批准）</label><button>确认保存修订</button></form>{% endif %}
+<details><summary>原始隔离候选（只读）</summary><pre>{{ attempt.rejected_result|tojson(indent=2) }}</pre></details>
+{% endblock %}

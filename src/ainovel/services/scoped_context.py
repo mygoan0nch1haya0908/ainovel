@@ -138,7 +138,7 @@ class ScopedContextService:
             self.session.add(ContextPacketItem(id=str(uuid4()), packet_id=packet.id, source_id=None,
                 source_type=item['kind'], source_version=digest(item.get('source_refs', [])),
                 state_scope=item.get('state_scope', 'official'), source_content_hash=sha256(body.encode()).hexdigest(),
-                stable_source_key=digest(item), layer=0 if item['kind'] == 'rule' else 2, text_snapshot=body,
+                stable_source_key=digest(item), layer=0 if item.get('scope') == 'global' or item['kind'] == 'rule' else 2, text_snapshot=body,
                 selected=True, required=item.get('reason') != 'optional_history', relevance=100, temporal_distance=0,
                 estimated_tokens=estimator.estimate(body), position=index))
         request.input_payload['context_packet']['packet_id'] = packet.id
@@ -258,10 +258,10 @@ class ScopedContextService:
             if key in seen:
                 continue
             seen.add(key)
-            selected = (entry['kind'] == 'rule' or bool(point_ids.intersection(entry['point_ids']))
+            selected = (entry['scope'] == 'global' or bool(point_ids.intersection(entry['point_ids']))
                         or bool(entities.intersection(entry['entity_ids']))
                         or (not entry['point_ids'] and not entry['entity_ids'] and entry['effective_until'] is not None))
-            if not entry['point_ids'] and set(entry['entity_ids']) - anchored_entities:
+            if entry['scope'] == 'local' and not entry['point_ids'] and set(entry['entity_ids']) - anchored_entities:
                 missing.append('人物记忆缺少明确剧情点关联，请在约束卡中补充关联')
             value = deepcopy(entry)
             value['state_scope'] = 'official'
@@ -269,7 +269,7 @@ class ScopedContextService:
                 value['audience'] = 'author_only'
                 value['disclosure'] = f"不得作为人物已知事实或正文揭露；最早第{value['reveal_from']}章"
             if selected:
-                value['reason'] = 'global_rule' if entry['kind'] == 'rule' else 'explicit_point_entity_or_range'
+                value['reason'] = ('global_rule' if entry['kind'] == 'rule' else 'global_fact') if entry['scope'] == 'global' else 'explicit_point_entity_or_range'
                 required.append(value)
             # Unrelated/future points are deliberately NOT fallback context.
         for dependency in sorted(dependencies):

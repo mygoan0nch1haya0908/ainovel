@@ -289,6 +289,7 @@ class WorkflowService:
         model_profile_version_id: str | None = None,
         _before_commit: Callable[[GenerationWorkflow], None] | None = None,
         _planning_format: str | None = None,
+        _in_transaction: bool = False,
     ) -> GenerationWorkflow:
         self._validate_start_arguments(
             provider_name, model_name, requested_chapters, budgets
@@ -302,16 +303,17 @@ class WorkflowService:
         except Exception:
             self.session.rollback()
             raise
-        self.session.rollback()
-
-        PromptService(self.session).ensure_builtins()
+        if not _in_transaction:
+            self.session.rollback()
+            PromptService(self.session).ensure_builtins()
 
         try:
             current_state = self._read_valid_start_state(project_id)
         except Exception:
             self.session.rollback()
             raise
-        self.session.rollback()
+        if not _in_transaction:
+            self.session.rollback()
         if current_state != initial_state:
             raise ValueError("project state changed before workflow ownership")
         constitution_id, outline_id = current_state
@@ -443,17 +445,25 @@ class WorkflowService:
                     "model_profile_version_id": model_profile_version_id,
                     "requested_chapters": requested_chapters,
                     "base_outline_version_id": outline_id,
+                    "constitution_id": constitution_id,
+                    "next_official_chapter_number": self.session.get(NovelProject, project_id).next_official_chapter_number,
                     "generation_version": generation_version,
                     "budgets": asdict(budgets),
                 },
             )
             if _before_commit is not None:
                 _before_commit(workflow)
-            self.session.commit()
+            if _in_transaction:
+                self.session.flush()
+            else:
+                self.session.commit()
             return workflow
         except Exception:
             self.session.rollback()
             raise
+
+    def _start_in_transaction(self, *args, **kwargs) -> GenerationWorkflow:
+        return self.start(*args, **kwargs, _in_transaction=True)
 
     def claim_step(
         self,
@@ -1632,7 +1642,7 @@ class WorkflowService:
             raise
 
     def reject_plan(
-        self, workflow_id: str, reason: str, actor: str
+        self, workflow_id: str, reason: str, actor: str, *, _commit: bool = True
     ) -> GenerationWorkflow:
         normalized_reason = reason.strip() if isinstance(reason, str) else ""
         normalized_actor = actor.strip() if isinstance(actor, str) else ""
@@ -1687,11 +1697,17 @@ class WorkflowService:
                 normalized_actor,
                 {"reason": normalized_reason},
             )
-            self.session.commit()
+            if _commit:
+                self.session.commit()
+            else:
+                self.session.flush()
             return workflow
         except Exception:
             self.session.rollback()
             raise
+
+    def _reject_plan_in_transaction(self, workflow_id, reason, actor):
+        return self.reject_plan(workflow_id, reason, actor, _commit=False)
 
     def can_resume(self, workflow_id: str) -> bool:
         with self.session.no_autoflush:

@@ -30,6 +30,7 @@ class MemoryEntryInput(BaseModel):
     origin: Literal['manual', 'ai'] = 'manual'
     author_locked: bool = False
     kind: Literal['rule', 'character', 'fact', 'foreshadowing', 'summary']
+    scope: Literal['global', 'local'] = 'local'
     text: str = Field(min_length=1)
     source_refs: list[SourceRef] = Field(min_length=1)
     entity_ids: list[str] = Field(default_factory=list)
@@ -39,8 +40,17 @@ class MemoryEntryInput(BaseModel):
     reveal_from: int | None = Field(default=None, ge=1)
     audience: Literal['author_only', 'narratable'] = 'author_only'
 
+    @model_validator(mode='before')
+    @classmethod
+    def legacy_scope(cls, value):
+        if isinstance(value, dict) and 'scope' not in value:
+            value = {**value, 'scope': 'global' if value.get('kind') == 'rule' else 'local'}
+        return value
+
     @model_validator(mode='after')
     def validate_range(self):
+        if self.kind == 'rule' and self.scope != 'global':
+            raise ValueError('rules must have global scope')
         if not self.text.strip():
             raise ValueError('memory text must not be blank')
         if self.effective_until is not None and self.effective_until < self.effective_from:
