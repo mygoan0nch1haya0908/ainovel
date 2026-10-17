@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% block title %}修订前后对比 · {{ project.title }}{% endblock %}
+{% block content %}<p><a href="/revisions/{{ row.id }}">← 修订意见与执行状态</a></p><h1>修订前后对比</h1>
+<p>查看差异不会调用模型；采用结果仍需通过原有审批流程。</p>
+{% for item in differences['items'] %}<section><h2>{{ item.title }}{% if item.reused %} · 原文复用{% endif %}</h2>
+<details><summary>原版</summary><div class="chapter-body">{{ item.before }}</div></details>
+{% if item.after is not none %}<details open><summary>修订版</summary><div class="chapter-body">{{ item.after }}</div></details><details><summary>文本差异（− 删除 / + 新增）</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ item.diff or '正文未改变' }}</pre></details>{% else %}<p>尚未生成完整修订结果，原文仍保留。</p>{% endif %}</section>{% endfor %}
+{% if child %}<a class="button" href="/workflows/{{ child.id }}">前往工作流审阅结果</a>{% endif %}{% endblock %}

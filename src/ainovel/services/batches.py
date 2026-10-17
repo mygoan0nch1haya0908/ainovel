@@ -282,7 +282,7 @@ class BatchService:
         self.session.expire_all()
         return self.get(batch.id)
 
-    def reject(self, batch_id: str, reason: str) -> WritingBatch:
+    def reject(self, batch_id: str, reason: str, *, _commit: bool = True) -> WritingBatch:
         normalized_reason = reason.strip()
         if not normalized_reason:
             self.session.rollback()
@@ -321,12 +321,18 @@ class BatchService:
             {"reason": normalized_reason},
         )
         try:
-            self.session.commit()
+            if _commit:
+                self.session.commit()
+            else:
+                self.session.flush()
         except Exception:
             self.session.rollback()
             raise
         self.session.expire_all()
         return self.get(batch.id)
+
+    def _reject_in_transaction(self, batch_id, reason):
+        return self.reject(batch_id, reason, _commit=False)
 
     def approve(
         self, batch_id: str, approved_outline_version_id: str, actor: str = "author"
@@ -412,6 +418,11 @@ class BatchService:
                             raise ValueError("approval conflict")
                         break
                 else:
+                    from ainovel.services.stages import StageService
+
+                    StageService(self.session).commit_batch_progress(batch, chapters, first_number, actor)
+                    from ainovel.services.story_memory import StoryMemoryService
+                    StoryMemoryService(self.session).promote_batch(batch.id, actor)
                     self._add_audit(
                         batch.project_id,
                         "writing_batch",

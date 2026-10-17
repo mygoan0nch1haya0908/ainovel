@@ -1,0 +1,6 @@
+<section aria-labelledby="plan-heading" class="workflow-plan">
+  <h2 id="plan-heading">本批写作计划</h2>
+  {% if workflow.status in ['AWAITING_PLAN_APPROVAL', 'REJECTED'] and not workflow.candidate_batch_id %}<p><a class="button secondary" href="/workflows/{{ workflow.id }}/revisions/new">按意见修改本批计划</a></p>{% endif %}
+  {% if workflow.generation_version == 2 %}<p class="muted">v2 正文会按场景目标生成，并在进入摘要前执行章节覆盖检查；检查结果仍须作者审阅。</p>{% endif %}
+  <ol>{% for chapter in plan_chapters %}<li><strong>{{ chapter.title }}</strong>（第 {{ chapter.ordinal }} 章）<br>目标：{{ chapter.goal }}<br>结尾悬念：{{ chapter.ending_hook }}{% if chapter.scenes %}<br>场景目标：<ol>{% for scene in chapter.scenes %}<li>场景 {{ scene.ordinal }} · 目标可见字符：{{ scene.target_characters }} · {{ scene.description }}</li>{% endfor %}</ol>{% endif %}</li>{% endfor %}</ol>
+</section>
