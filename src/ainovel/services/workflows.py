@@ -174,14 +174,14 @@ _ALLOWED_WORKFLOW_TRANSITIONS: dict[str, frozenset[str]] = {
     "FAILED": frozenset(),
 }
 
-_EXPECTED_ARTIFACT_KINDS = {
+STEP_RESULT_KINDS = {
     "PLANNING": "batch_plan",
     "WRITING": "chapter_draft",
     "SUMMARIZING": "chapter_summary_delta",
     "REVIEWING": "batch_review",
     "VALIDATING_CHAPTER": "chapter_coverage",
 }
-_STEP_PROMPT_ROLES = {
+STEP_PROMPT_ROLES = {
     "PLANNING": "batch_planner",
     "WRITING": "chapter_writer",
     "SUMMARIZING": "chapter_summarizer",
@@ -844,7 +844,7 @@ class WorkflowService:
             or workflow is None
             or workflow.status not in EXECUTABLE_WORKFLOW_STATUSES
             or workflow.current_position != step.position
-            or step.kind not in _STEP_PROMPT_ROLES
+            or step.kind not in STEP_PROMPT_ROLES
             or step.status != "RUNNING"
             or step.revision != claim_revision
             or step.active_artifact_id is not None
@@ -957,7 +957,7 @@ class WorkflowService:
             or workflow is None
             or workflow.status not in EXECUTABLE_WORKFLOW_STATUSES
             or workflow.current_position != step.position
-            or step.kind not in _STEP_PROMPT_ROLES
+            or step.kind not in STEP_PROMPT_ROLES
             or step.status != "RUNNING"
             or step.revision != claim_revision
             or step.active_artifact_id is not None
@@ -2370,7 +2370,7 @@ class WorkflowService:
         step: WorkflowStep,
         artifact: BaseModel | Mapping[str, object],
     ) -> _ArtifactValues:
-        expected_kind = _EXPECTED_ARTIFACT_KINDS.get(step.kind)
+        expected_kind = STEP_RESULT_KINDS.get(step.kind)
         if workflow.generation_version == 2 and step.kind == "WRITING":
             expected_kind = "chapter_work_draft"
         if expected_kind is None:
@@ -2411,7 +2411,7 @@ class WorkflowService:
                 if workflow.generation_version == 2
                 else AGENT_SCHEMAS
             )
-            schema = planning_schema_for_workflow(self.session, workflow.id) if step.kind == 'PLANNING' else schemas[_STEP_PROMPT_ROLES[step.kind]]
+            schema = planning_schema_for_workflow(self.session, workflow.id) if step.kind == 'PLANNING' else schemas[STEP_PROMPT_ROLES[step.kind]]
             payload = schema.model_validate(
                 payload
             ).model_dump(mode="json", exclude_unset=step.kind == "VALIDATING_CHAPTER")

@@ -31,7 +31,7 @@ test = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-ainovel = ["static/*.js", "static/*.css", "web/templates/*.html"]
+ainovel = ["static/*.js", "static/*.css", "web/templates/*.html", "web/templates/components/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -69,33 +69,20 @@ from ainovel.services.draft_repair import (
 from ainovel.services.prompts import PromptService
 from ainovel.services.workflows import (
     EXECUTABLE_WORKFLOW_STATUSES,
+    STEP_PROMPT_ROLES,
+    STEP_RESULT_KINDS,
     Clock,
     StaleOutlineCompletion,
     SystemClock,
     WorkflowService,
 )
 
-
-_ROLE_BY_STEP = {
-    "PLANNING": "batch_planner",
-    "WRITING": "chapter_writer",
-    "SUMMARIZING": "chapter_summarizer",
-    "REVIEWING": "batch_reviewer",
-    "VALIDATING_CHAPTER": "chapter_coverage_reviewer",
-}
 _RESULT_BY_STEP: dict[str, type[BaseModel]] = {
     "PLANNING": BatchPlanDraft,
     "WRITING": ChapterDraft,
     "SUMMARIZING": ChapterSummaryDelta,
     "REVIEWING": BatchReview,
     "VALIDATING_CHAPTER": ChapterCoverage,
-}
-_SCHEMA_NAME_BY_STEP = {
-    "PLANNING": "batch_plan",
-    "WRITING": "chapter_draft",
-    "SUMMARIZING": "chapter_summary_delta",
-    "REVIEWING": "batch_review",
-    "VALIDATING_CHAPTER": "chapter_coverage",
 }
 _WAITING_FOR = {
     "AWAITING_PLAN_APPROVAL": "plan_approval",
@@ -299,7 +286,7 @@ class WorkflowOrchestrator:
             workflow = session.get(GenerationWorkflow, persisted_step.workflow_id)
             if workflow is None:
                 raise ValueError("workflow not found")
-            role = _ROLE_BY_STEP.get(persisted_step.kind)
+            role = STEP_PROMPT_ROLES.get(persisted_step.kind)
             from ainovel.services.scoped_context import ScopedContextService, MemoryContextBlocked, active_policy
             policy = active_policy(session, workflow.id)
             if policy is not None and policy.strategy == 'scoped_story_v1':
@@ -456,7 +443,7 @@ class WorkflowOrchestrator:
             if workflow is None:
                 raise ValueError("workflow not found")
             result_type = (
-                V2_AGENT_SCHEMAS.get(_ROLE_BY_STEP.get(step.kind, ""))
+                V2_AGENT_SCHEMAS.get(STEP_PROMPT_ROLES.get(step.kind, ""))
                 if workflow.generation_version == 2
                 else _RESULT_BY_STEP.get(step.kind)
             )
@@ -559,7 +546,7 @@ class WorkflowOrchestrator:
     ) -> dict[str, object]:
         from ainovel.services.revision_context import build_revision_input
         payload = self._base_task_payload(session, workflow, step, readonly=readonly)
-        revision = build_revision_input(session, workflow.id, _ROLE_BY_STEP.get(step.kind), step.ordinal)
+        revision = build_revision_input(session, workflow.id, STEP_PROMPT_ROLES.get(step.kind), step.ordinal)
         if revision is not None:
             payload['author_revision'] = revision
         return payload
@@ -678,8 +665,8 @@ class WorkflowOrchestrator:
             max_output_tokens=output_tokens,
             timeout_seconds=self._request_timeout_seconds,
             metadata={
-                "agent_role": _ROLE_BY_STEP[step.kind],
-                "schema_name": _SCHEMA_NAME_BY_STEP[step.kind],
+                "agent_role": STEP_PROMPT_ROLES[step.kind],
+                "schema_name": STEP_RESULT_KINDS[step.kind],
                 "workflow_id": workflow.id,
                 "step_id": step.id,
                 "attempt": str(step.attempt_count + 1),

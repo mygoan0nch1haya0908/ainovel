@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass, replace
 from hashlib import sha256
-from typing import Mapping, Protocol
+from typing import Mapping
 from uuid import uuid4
 
 from sqlalchemy import bindparam, select, text, update
@@ -121,14 +121,6 @@ FTS_WORD = re.compile(r"[^\W_]+", flags=re.UNICODE)
 MAX_FTS_QUERY_CHARACTERS = 4_096
 MAX_FTS_TERMS = 32
 MAX_FTS_TERM_CHARACTERS = 128
-
-
-class SemanticRetriever(Protocol):
-    """Future semantic retrieval seam; Stage 2 intentionally has no implementation."""
-
-    def retrieve(
-        self, project_id: str, query: str, source_types: set[str], limit: int
-    ) -> list[ContextSource]: ...
 
 
 @dataclass(frozen=True)
