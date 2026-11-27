@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session
@@ -399,7 +400,7 @@ def test_alembic_uses_programmatic_url_when_environment_is_absent(
 
     engine = create_engine(configured_url)
     try:
-        assert _revision_number(engine) == "0013_author_revisions"
+        assert _revision_number(engine) == ScriptDirectory.from_config(config).get_current_head()
     finally:
         engine.dispose()
     assert not fallback_path.exists()
@@ -422,7 +423,7 @@ def test_alembic_environment_url_intentionally_wins(
 
     engine = create_engine(environment_url)
     try:
-        assert _revision_number(engine) == "0013_author_revisions"
+        assert _revision_number(engine) == ScriptDirectory.from_config(config).get_current_head()
     finally:
         engine.dispose()
     assert not configured_path.exists()
