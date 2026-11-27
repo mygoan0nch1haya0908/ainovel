@@ -26,6 +26,12 @@ mutations use signed, session-backed CSRF tokens. By default, a cryptographicall
 random session secret is generated for each server process; set
 `AINOVEL_SESSION_SECRET` when sessions must survive a local restart.
 
+## Architecture and maintenance
+
+See [the refactor documentation](docs/refactor/refactor-plan.md) and
+[the cleanup report](docs/refactor/code-cleanup-report.md) for verified changes,
+compatibility constraints, and staged cleanup work.
+
 ## Migrations
 
 For an existing local database, apply all available migrations before running the application:
