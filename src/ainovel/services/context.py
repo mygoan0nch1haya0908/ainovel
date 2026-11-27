@@ -283,7 +283,7 @@ class ContextIndexService:
         if match_query is None:
             return []
         statement = text(
-            "SELECT cs.id "
+            "SELECT cs.* "
             "FROM context_source_fts "
             "JOIN context_sources AS cs ON cs.id = context_source_fts.source_id "
             "WHERE context_source_fts MATCH :match_query "
@@ -294,24 +294,21 @@ class ContextIndexService:
             "ORDER BY bm25(context_source_fts), cs.source_type, cs.source_id, "
             "cs.id LIMIT :limit"
         ).bindparams(bindparam("source_types", expanding=True))
-        ids = self.session.execute(
-            statement,
+        rows = self.session.scalars(
+            select(ContextSource).from_statement(statement),
             {
                 "match_query": match_query,
                 "project_id": project_id,
                 "source_types": sorted(source_types),
                 "limit": limit,
             },
-        ).scalars().all()
-        if not ids:
-            return []
-        rows = self.session.scalars(select(ContextSource).where(ContextSource.id.in_(ids))).all()
-        row_map = {
-            row.id: row
+        ).all()
+        # An identity-map row can also have a pending, unflushed scope change.
+        return [
+            row
             for row in rows
             if row.project_id == project_id and row.state_scope == "official"
-        }
-        return [row_map[row_id] for row_id in ids if row_id in row_map]
+        ]
 
     def _official_records(self, project: NovelProject) -> list[dict[str, object]]:
         records: list[dict[str, object]] = []
