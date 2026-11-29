@@ -4,6 +4,7 @@ import json
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 from ainovel.services.counting import count_visible_characters
 
 
@@ -150,14 +151,16 @@ class ChapterSummaryDelta(AgentSchema):
             try:
                 value = json.loads(value)
             except ValueError:
-                raise ValueError("state delta must encode a JSON object") from None
+                raise PydanticCustomError('state_delta_json_invalid', 'state delta must encode a JSON object') from None
+        if not isinstance(value, dict):
+            raise PydanticCustomError('state_delta_object_required', 'state delta must be an object')
         return value
 
     @field_validator("summary")
     @classmethod
     def summary_is_nonblank(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("summary must be nonblank")
+            raise PydanticCustomError('summary_blank', 'summary must be nonblank')
         return value
 
 

@@ -36,7 +36,10 @@ def enforce_cooldown(session,entity_id,now=None):
             raise ValueError('model retry cooldown is active')
 
 
-def diagnostic_rows(session,entity_id):
-    events=session.scalars(select(AuditEvent).where(AuditEvent.entity_id==entity_id,
-        AuditEvent.action=='llm_call_failed').order_by(AuditEvent.created_at)).all()
+def diagnostic_rows(session,entity_id,attempt_ids=None):
+    query=select(AuditEvent).where(AuditEvent.entity_id==entity_id, AuditEvent.action=='llm_call_failed')
+    if attempt_ids is not None:
+        if not attempt_ids: return []
+        query=query.where(AuditEvent.details['attempt_id'].as_string().in_(attempt_ids))
+    events=session.scalars(query.order_by(AuditEvent.created_at)).all()
     return [{**e.details,'diagnostic':public_diagnostic(e.details.get('diagnostic'))} for e in events if isinstance(e.details,dict)]

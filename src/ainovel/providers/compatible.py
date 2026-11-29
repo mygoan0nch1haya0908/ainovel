@@ -78,7 +78,7 @@ class CompatibleProvider:
             raise ProviderAuthenticationError('model calls are disabled or credentials are missing')
         try:
             result = self._transport.request_json(self._endpoint, method, path, api_key=self._api_key,
-                payload=payload, timeout_seconds=min(timeout_seconds, 600.0), max_response_bytes=max_response_bytes)
+                payload=payload, timeout_seconds=min(timeout_seconds, 900.0), max_response_bytes=max_response_bytes)
             self._reject_secret(result)
             if not isinstance(result, dict):
                 raise ProviderProtocolError('model returned an invalid response')

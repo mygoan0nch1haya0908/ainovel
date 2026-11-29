@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}工作流 {{ workflow.id }} · AI 小说工作台{% endblock %}
 {% block content %}
+{% with workspace_tab='writing' %}{% include 'components/batch_workspace_nav.html' %}{% endwith %}
+<details><summary>一致性检查与人物管理</summary><p><a href="/workflows/{{ workflow.id }}/automatic-correction">自动纠错与人物记忆</a> · <a href="/workflows/{{ workflow.id }}/automatic-correction#character-decisions">手动处理人物姓名 · 查看人物库</a></p></details>
 <p><a href="/projects/{{ project.id }}">返回项目：{{ project.title }}</a></p>
 {% if chapter_test_mode %}
 <aside aria-label="单章测试提示">
@@ -10,6 +12,38 @@
 </aside>
 {% endif %}
 <h1>生成工作流</h1>
+<p><a href="/workflows/{{ workflow.id }}/author-decisions">作者介入与自动调整{% if intervention_count %} · {{ intervention_count }} 项待处理{% endif %}</a>{% if creation_first_enabled %}<span class="muted"> · 批内连续写作，每批审批后保存</span>{% endif %}</p>
+{% if output_capacity %}
+<details id="output-capacity" {% if output_capacity.issue or workflow.status == 'PAUSED_CONTEXT_OVERFLOW' or 'response_truncated' in (workflow.last_error_detail or '') %}open{% endif %}>
+<summary>输出容量与恢复</summary>
+<p>每次输出容量保障当前步骤完整完成；任务总预算限制累计花费；输入预算控制本次携带的资料。短提要长度不会限制正文或状态提取。</p>
+{% if output_capacity.issue %}<p role="status">{{ output_capacity.issue }}</p>{% endif %}
+<p>保存容量后，使用“保留已有正文，继续生成”或“恢复工作流”推进。调整容量本身不调用模型，已完成章节与批准计划保持不变。</p>
+{% if workflow.status == 'PAUSED_CONTEXT_OVERFLOW' %}<p>输入资料或容量校验未通过。请核对输入预览，也可调整输出容量以留出上下文空间；系统不会自动删去必要设定。</p>{% endif %}
+{% if workflow.status in ['PAUSED_ATTEMPTS','PAUSED_PROVIDER','PAUSED_AUTHOR_CONFIRMATION','PAUSED_REVIEW','PAUSED_CONTEXT_OVERFLOW'] %}
+<form action="/workflows/{{ workflow.id }}/output-capacity" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label>当前步骤输出容量上限（tokens）<input type="number" name="limit" min="1" max="{{ output_capacity.model_limit or 64000 }}" value="{{ output_capacity.ceiling }}" required></label>
+<button type="submit" class="secondary">保存容量，保留进度</button>
+</form>
+{% endif %}
+<p><a href="/workflows/{{ workflow.id }}/partial-review">审阅已完成正文 / 人工补齐记忆</a></p>
+<details><summary>开发诊断 · 容量与最近尝试</summary>
+<p>下一次输出容量：{{ output_capacity.selected or '需调整策略' }}；模型输出能力：{{ output_capacity.model_limit or '按供应商适配器检查' }}；输入预算：{{ output_capacity.input_limit }}。这些是容量，不是实际用量。</p>
+<ul>{% for row in output_capacity.recent %}<li>尝试 {{ row.attempt_number }}：上限 {{ row.limit }}，实际输出 {{ row.actual_output_tokens if row.actual_output_tokens is not none else '未知' }}；{{ '长度截断' if row.truncated else row.status }}</li>{% else %}<li>历史尝试未记录完整容量证据，不据此推测输出长度。</li>{% endfor %}</ul>
+</details>
+</details>
+{% endif %}
+<details id="memory-first"><summary>章节记忆与前情提要{% if memory_first_settings %} · 增量记忆已启用{% endif %}</summary>
+{% if creation_first_enabled %}<p>新章节随正文提交候选事实，本地筛选和更新重要记忆，不再单独调用模型写长摘要。正式记忆仍在批准正文后保存。旧稿缺少候选事实时完成原提取步骤。</p>{% else %}<p>正文永久保留。每章只提取变化的事实，批准正文后更新正式记忆；短提要由本地生成，不另调用模型。提取失败会暂停，已有正文不丢失。</p><p><a href="/workflows/{{ workflow.id }}/author-decisions">切换创作优先流程</a></p>{% endif %}
+{% if workflow.status in ['PAUSED_ATTEMPTS','PAUSED_PROVIDER','PAUSED_AUTHOR_CONFIRMATION','PAUSED_REVIEW'] %}
+<form method="post" action="/workflows/{{ workflow.id }}/memory-first">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label><input type="checkbox" name="digest_enabled" value="yes" {% if not memory_first_settings or memory_first_settings.get('digest_enabled', true) %}checked{% endif %}>同时保留供阅读的短提要</label>
+<button type="submit">{% if memory_first_settings %}保存记忆偏好{% else %}启用增量记忆{% endif %}</button>
+</form><p class="muted">保存后使用下方“下一步”继续，不会因切换模式调用模型或重写正文。</p>
+{% else %}<p>如需切换提要偏好，请在工作流暂停后操作。</p>{% endif %}
+</details>
 <p><a href="/workflows/{{ workflow.id }}/context-preview">预览精简后的写作输入</a> · <a href="/projects/{{ project.id }}/memory">小说记忆与约束卡</a></p>
 <ol class="progress" aria-label="创作进度">
 {% for label in ["确认输入", "生成计划", "确认计划", "生成正文", "审阅正文"] %}
@@ -17,12 +51,32 @@
 {% endfor %}
 </ol>
 <section id="workflow-next-step" aria-labelledby="workflow-action-heading" class="workflow-next-step">
+  {% for item in memory_recovery_reports %}<p>第 {{ item.ordinal }} 章已自动整理：{{ item.report.accepted_count }} 条事实通过，{{ item.report.pending|length }} 条待核实。<a href="/workflows/{{ workflow.id }}/memory-recovery/{{ item.ordinal }}">查看处理结果</a></p>{% endfor %}
   <p class="eyebrow">本批创作 · {{ workflow.requested_chapters }} 章</p>
+  <p>{% if chapter_progress.ordinal %}本批第 {{ chapter_progress.ordinal }} / {{ workflow.requested_chapters }} 章 · {% endif %}{{ chapter_progress.kind }} · 正文已生成 {{ chapter_progress.completed }} / {{ workflow.requested_chapters }} 章（仍需审阅）</p>
   <h2 id="workflow-action-heading">下一步 · {% if workflow.status == 'PLANNING' %}生成本批写作计划{% elif workflow.status == 'AWAITING_PLAN_APPROVAL' %}阅读并确认本批计划{% elif workflow.status == 'GENERATING_CHAPTERS' %}按已确认计划生成正文{% elif workflow.status == 'AWAITING_CONTENT_APPROVAL' %}阅读并审阅正文{% else %}{{ workflow_labels.get(workflow.status, workflow.status) }}{% endif %}</h2>
   {% if workflow.status == 'PLANNING' %}<p>阶段剧情安排决定“哪些剧情分配到哪些章”；本批写作计划进一步细化本次 {{ workflow.requested_chapters }} 章的目标与内容。生成本批计划后，还需你确认，才会进入正文创作。</p>
   {% elif workflow.status == 'GENERATING_CHAPTERS' %}<p>本批写作计划已确认。下一步将生成或继续完成本批正文，并运行现有检查；完成后仍需你审阅批准，不会自动发布。</p><p><a href="#plan-heading">回看已确认的本批写作计划</a></p>
+  {% elif workflow.status == 'REVIEWING_BATCH' %}<p>本批正文已生成完成。接下来检查尚未批准的章节，通过后会自动打开正文审阅页，由你决定是否保存。已批准的章节不会重复保存。</p>
   {% endif %}
-  {% if can_run %}
+  {% if author_edit_pending %}
+  <p>审阅意见已保存。请在局部修改页查看差异、采用结果或恢复复检；原正文与计划保持可追溯。</p><a class="button" href="/workflows/{{ workflow.id }}/author-edit">处理局部修改，继续审阅</a>
+  {% elif intervention_blocking %}
+  <p>下一段剧情依赖你的决定，当前正文已保存为候选稿。</p><a class="button" href="/workflows/{{ workflow.id }}/author-decisions">处理剧情决定，然后继续创作</a>
+  {% elif memory_recovery %}
+  {% if creation_first_enabled %}
+  <p>已有正文与模型提取结果都已保留。可以本地修复格式、隔离证据不足的条目，然后继续原计划；不重复请求摘要。</p>
+  <form method="post" action="/workflows/{{ workflow.id }}/memory-recovery/{{ chapter_progress.ordinal }}/automatic">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+  <input type="hidden" name="attempt_id" value="{{ memory_recovery.attempt_id }}"><input type="hidden" name="body_hash" value="{{ memory_recovery.body_hash }}">
+  <button>自动整理已有结果，恢复创作准备</button></form>
+  <p><a href="/workflows/{{ workflow.id }}/memory-recovery/{{ chapter_progress.ordinal }}">查看问题或人工处理</a></p>
+  {% else %}
+  <p>正文已保留，本章记忆证据需要修正。{{ memory_recovery.detail }} 可以直接编辑保存这次提取结果，无需重写正文。</p>
+  <a class="button" href="/workflows/{{ workflow.id }}/memory-recovery/{{ chapter_progress.ordinal }}">修复人物与记忆，继续原计划</a>
+  {% endif %}
+  <p><a href="/workflows/{{ workflow.id }}/partial-review">先审阅其他已完成章节</a></p>
+  {% elif can_run %}
   <form action="/workflows/{{ workflow.id }}/run" method="post">
     {% if bound_profile %}<label><input type="checkbox" name="provider_consent" value="yes" required>确认将小说设定、提纲与正文发送给 {{ bound_profile.base_url }}，使用 {{ bound_profile.model_name }}，可能收费。</label>{% endif %}
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -43,19 +97,50 @@
     <button type="submit" class="secondary">驳回计划</button>
   </form>
   </details>
+  {% elif correction_pending %}
+  <p>本批停在纠错步骤，已确认计划和已有正文均保留。请先查看纠错结果；未生成提案时可明确授权重试，有有效差异时确认后复检，再审阅并继续剩余章节。</p>
+  <a class="button" href="/workflows/{{ workflow.id }}/automatic-correction">处理纠错并继续本批创作</a>
+  {% elif can_continue_after_approval or can_continue_generation %}
+  {% if can_continue_after_approval %}
+  {% include 'components/continue_after_approval.html' %}
+  {% else %}
+  <p>保留已确认计划和已有正文，从当前失败步骤继续检查、整理摘要及写作剩余章节，直至整批待审批。再次失败立即暂停，不会自动批准正文或增加整批预算。</p>
+  <form action="/workflows/{{ workflow.id }}/continue-generation" method="post" data-confirm="保留已有正文，继续本批生成直至待审批或再次失败？可能进行多次收费模型调用。">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+    <label><input type="checkbox" name="provider_consent" value="yes" required>我已核对此前用量，确认旧请求已停止，并授权向{% if bound_profile %} {{ bound_profile.base_url }}（{{ bound_profile.model_name }}）{% else %}当前模型服务{% endif %}发送本批所需内容，继续生成（可能多次调用并收费）。</label>
+    <button type="submit">保留已有正文，继续生成</button>
+  </form>
+  {% endif %}
+  {% if can_retry_chapter %}
+  <details class="secondary-actions"><summary>只重试本章一次，成功后暂停</summary>
+    <form action="/workflows/{{ workflow.id }}/retry-chapter" method="post" data-confirm="仅授权本章一次模型调用，成功后暂停？">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+      <label><input type="checkbox" name="provider_consent" value="yes" required>我已核对用量并确认旧请求停止，授权当前模型仅重试本章一次（可能收费）。</label>
+      <button type="submit" class="secondary">保持计划，重试本章</button>
+    </form>
+  </details>
+  {% endif %}
   {% elif can_resume %}
+  {% if workflow.status == 'PAUSED_AUTHOR_CONFIRMATION' %}<p>本次处理已保存，原计划与已完成正文保持不变。恢复不会调用模型；恢复后可授权继续未完成步骤和后续正文。</p>{% endif %}
   <form action="/workflows/{{ workflow.id }}/resume" method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit">恢复工作流（恢复后再手动运行）</button>
   </form>
   {% elif workflow.status == "AWAITING_CONTENT_APPROVAL" or (is_paused and candidate_batch_id) %}
   <p>候选批次已准备好，等待作者审批。</p>
+  {% if review_segment %}<p><a class="button" href="/workflows/{{ workflow.id }}/partial-review">审阅并保存剩余章节</a> · 本批第 {{ review_segment.start_ordinal }}–{{ review_segment.end_ordinal }} 章</p>{% endif %}
   <form action="/workflows/{{ workflow.id }}/reconcile" method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="secondary">同步候选审批结果</button>
   </form>
+  {% elif workflow.status == 'COMPLETED' %}
+  <p>本批创作已结束。<a class="button" href="/projects/{{ project.id }}/reading">阅读已批准正文</a> · <a href="/projects/{{ project.id }}">返回项目安排下一批</a></p>
+  {% elif workflow.status in ['CANCELLED', 'FAILED', 'REJECTED'] %}
+  <p><a class="button" href="/projects/{{ project.id }}">返回项目查看并安排创作</a></p>
   {% else %}
-  <p>当前状态没有可用的作者操作。</p>
+  {% if output_capacity and output_capacity.issue %}<p>请先处理上方容量或预算提示，或<a href="/workflows/{{ workflow.id }}/partial-review">审阅并保存已完成章节</a>。</p>{% else %}<p>当前状态没有可用的作者操作。<a href="#workflow-status-heading">查看当前状态</a> · <a href="/workflows/{{ workflow.id }}/partial-review">浏览已生成章节</a></p>{% endif %}
   {% endif %}
   {% if candidate_batch_id %}
   <p><a class="button" href="/batches/{{ candidate_batch_id }}">{% if workflow.status == 'AWAITING_CONTENT_APPROVAL' %}阅读并审阅正文{% else %}查看正文并审阅批次{% endif %}</a></p>
@@ -70,26 +155,16 @@
 </section>
 {% include '_workflow_status.html' %}
 
-{% set failed_attempts = attempt_rows | selectattr('attempt.status', 'equalto', 'FAILED') | list %}
-{% if failed_attempts %}
-<section aria-labelledby="failure-attempts-heading">
-  <h2 id="failure-attempts-heading">每次失败的诊断</h2>
-  <p class="muted">仅展示脱敏原因；普通失败响应正文不保存。v2 写作可另行保留隔离的未批准工作稿。没有 Token 用量记录不代表没有计费。若存在多项不合格条件，先报告首项。</p>
-  <ol>{% for row in failed_attempts %}<li>
-    <strong>{{ step_labels.get(row.step.kind, row.step.kind) }}{% if row.step.ordinal %} · 第 {{ row.step.ordinal }} 章{% endif %} · 第 {{ row.attempt.attempt_number }} 次</strong>
-    <p>{{ row.attempt.error_code or "未分类" }} · {{ row.attempt.error_detail or "没有详细记录" }}</p>
-    {% with diagnostic=llm_diagnostics.get(row.attempt.id) %}{% include '_llm_diagnostic.html' %}{% endwith %}
-    <p>用量：输入 {{ row.attempt.input_tokens if row.attempt.input_tokens is not none else "未知" }} / 输出 {{ row.attempt.output_tokens if row.attempt.output_tokens is not none else "未知" }} Token{% if row.step.ordinal in work_draft_by_ordinal %}{% set draft = work_draft_by_ordinal[row.step.ordinal] %}；工作稿修补 {{ draft.repair_count }} / 2 轮{% endif %}</p>
-    {% if row.attempt.error_code == 'provider_protocol' and row.attempt.error_detail in [none, 'provider returned an invalid response'] %}<p class="muted">未记录细分原因，不能从这条旧记录还原根因。</p>{% endif %}
-  </li>{% endfor %}</ol>
-</section>
-{% endif %}
+<details><summary>开发诊断 · 失败记录与用量</summary>
+{% include '_failure_history.html' %}
+</details>
 
 {% if plan_chapters and workflow.status != 'AWAITING_PLAN_APPROVAL' %}
 {% include '_workflow_plan.html' %}
 {% endif %}
 
 {% if coverage_rows %}
+<details><summary>开发诊断 · 章节检查依据</summary>
 <section aria-labelledby="coverage-heading">
   <h2 id="coverage-heading">章节覆盖检查结果</h2>
   {% for row in coverage_rows %}<article>
@@ -102,21 +177,24 @@
   </article>{% endfor %}
   <p class="muted">语义判定与摘录核验均通过才可提升为候选正文；作者批次批准仍须单独完成。</p>
 </section>
+</details>
 {% endif %}
 
 {% if work_draft_rows %}
+<details><summary>工作稿与修补历史</summary>
 <section aria-labelledby="work-drafts-heading">
   <h2 id="work-drafts-heading">v2 工作稿历史</h2>
   {% for row in work_draft_rows %}{% set draft = row.draft %}<article>
     <h3>第 {{ draft.ordinal }} 章 · {{ draft.title }}</h3>
     {% if row.state == "unaccepted" %}<p class="notice error"><strong>隔离的未批准工作稿：</strong>尚未提升为候选正文；可能仍未通过长度或覆盖检查，也未进入作者批次批准。</p>
     {% elif row.state == "promoted" %}<p class="notice"><strong>已提升为候选正文，等待作者批准。</strong>正式候选正文见下方阅读区；此处只保留修补历史，避免重复正文。</p>
-    {% elif row.state == "author_approved" %}<p class="notice"><strong>已获作者批准。</strong>正文已从隔离工作稿提升；此处只保留修补历史，避免重复正文。</p>
+    {% elif row.state == "finished_history" %}<p class="notice"><strong>流程已结束，工作稿仅作历史留档。</strong>流程结束不代表每个历史版本均已批准；请到“已审核正文”阅读当前正式版本。</p>
     {% else %}<p class="notice"><strong>曾提升为候选正文，但该批次已被作者驳回。</strong>此处只保留修补历史。</p>{% endif %}
     <p>可见字符：{{ draft.visible_count }}；修补轮次：{{ draft.repair_count }} / 2{% if draft.repair_pending %}（本轮已预留）{% endif %}；工作稿修订：{{ draft.draft_revision }}；最新尝试：{{ draft.latest_attempt_id }}</p>
     {% if row.state == "unaccepted" %}<div class="chapter-body" style="white-space: pre-wrap">{{ draft.body }}</div>{% endif %}
   </article>{% endfor %}
 </section>
+</details>
 {% endif %}
 
 {% if not candidate_chapters %}
@@ -133,6 +211,7 @@
       <tr><td>规划</td><td>{{ workflow.planner_input_tokens }}</td><td>{{ workflow.planner_output_tokens }}</td></tr>
       <tr><td>主笔</td><td>{{ workflow.writer_input_tokens }}</td><td>{{ workflow.writer_output_tokens }}</td></tr>
       <tr><td>摘要</td><td>{{ workflow.summarizer_input_tokens }}</td><td>{{ workflow.summarizer_output_tokens }}</td></tr>
+      {% for snapshot in snapshots if snapshot.role == 'chapter_coverage_reviewer' %}<tr><td>章节目标与章末钩子检查</td><td>{{ snapshot.parameters.max_input_tokens }}</td><td>{{ snapshot.parameters.max_output_tokens }}</td></tr>{% endfor %}
       <tr><td>审核</td><td>{{ workflow.reviewer_input_tokens }}</td><td>{{ workflow.reviewer_output_tokens }}</td></tr>
     </tbody>
   </table>
@@ -146,7 +225,8 @@
 
 {% if candidate_chapters %}
 <section aria-labelledby="candidate-chapters-heading">
-  <h2 id="candidate-chapters-heading">{% if workflow.status == "COMPLETED" or candidate_batch_status == "approved" %}已获作者批准的章节正文{% elif workflow.status == "REJECTED" or candidate_batch_status == "rejected" %}已驳回的候选章节正文{% else %}候选章节正文{% endif %}</h2>
+  <h2 id="candidate-chapters-heading">{% if workflow.status == "COMPLETED" or candidate_batch_status == "approved" %}本批生成稿（历史留档）{% elif workflow.status == "REJECTED" or candidate_batch_status == "rejected" %}已驳回的候选章节正文{% else %}候选章节正文{% endif %}</h2>
+  <p class="muted">流程结束不代表每个历史版本均已批准；<a href="/projects/{{ project.id }}/reading">已审核正文库</a>是当前正式正文的阅读入口。</p>
   {% for chapter in candidate_chapters %}
   <article>
     <h3>第 {{ chapter.ordinal }} 章 · {{ chapter.title }}</h3>
@@ -170,11 +250,13 @@
     <pre>{{ snapshot.parameters }}</pre>
   </li>{% endfor %}</ol>
   <h2>步骤</h2>
-  <ol>{% for step in steps %}<li>{{ step.position }} · {{ step_labels.get(step.kind, step.kind) }}（{{ step.kind }}）{% if step.ordinal %} {{ step.ordinal }}{% endif %} · {{ step.status }} · 尝试 {{ step.attempt_count }}</li>{% endfor %}</ol>
-  <h2>模型尝试</h2>
-  {% if attempt_rows %}<ol>{% for row in attempt_rows %}<li>{{ step_labels.get(row.step.kind, row.step.kind) }}{% if row.step.ordinal %} {{ row.step.ordinal }}{% endif %} · #{{ row.attempt.attempt_number }} · {{ row.attempt.status }} · {{ row.attempt.provider_response_id or "无响应编号" }} · 输入 {{ row.attempt.input_tokens if row.attempt.input_tokens is not none else "未知" }} / 输出 {{ row.attempt.output_tokens if row.attempt.output_tokens is not none else "未知" }} · {{ row.attempt.latency_ms if row.attempt.latency_ms is not none else "未知" }} ms{% if row.attempt.error_code %} · {{ row.attempt.error_code }}{% endif %}</li>{% endfor %}</ol>{% else %}<p>尚无模型尝试。</p>{% endif %}
-  <h2>工件</h2>
-  {% if artifacts %}<ol>{% for artifact in artifacts %}<li>{{ artifact.kind }}{% if artifact.ordinal %} {{ artifact.ordinal }}{% endif %} · 可见字符 {{ artifact.visible_char_count if artifact.visible_char_count is not none else "不适用" }} · SHA-256 {{ artifact.content_hash }}</li>{% endfor %}</ol>{% else %}<p>尚无工件。</p>{% endif %}
+  <p class="muted">这里的 # 是内部步骤编号，不是小说章号。写作、检查、摘要和纠错都会占用步骤。</p>
+  <ol>{% for step in steps %}<li>步骤 #{{ step.position }} · {{ step_labels.get(step.kind, step.kind) }}（{{ step.kind }}）{% if step.ordinal and step.ordinal > 0 %} · 本批第 {{ step.ordinal }} 章{% endif %} · {{ step.status }} · 尝试 {{ step.attempt_count }}</li>{% endfor %}</ol>
+  <h2>模型尝试 · 用量审计摘要</h2>
+  <p class="muted">清理失败详情后仍保留此处的最小计费与尝试记录，不代表正文或记忆被删除。</p>
+  {% if attempt_rows %}<ol>{% for row in attempt_rows %}<li>{{ step_labels.get(row.step.kind, row.step.kind) }}{% if row.step.ordinal and row.step.ordinal > 0 %} · 本批第 {{ row.step.ordinal }} 章{% endif %} · #{{ row.attempt.attempt_number }} · {{ row.attempt.status }} · {{ row.attempt.provider_response_id or "无响应编号" }} · 输入 {{ row.attempt.input_tokens if row.attempt.input_tokens is not none else "未知" }} / 输出 {{ row.attempt.output_tokens if row.attempt.output_tokens is not none else "未知" }} · {{ row.attempt.latency_ms if row.attempt.latency_ms is not none else "未知" }} ms{% if row.attempt.error_code %} · {{ row.attempt.error_code }}{% endif %}</li>{% endfor %}</ol>{% else %}<p>尚无模型尝试。</p>{% endif %}
+  <h2>历史工件</h2>
+  <p><a href="/workflows/{{ workflow.id }}/artifacts">按页浏览全部历史工件与版本</a> · 点击后才加载具体内容，历史正文不会全部载入当前页面。</p>
   <h2>作者计划决策</h2>
   {% if decisions %}<ol>{% for decision in decisions %}<li>{{ decision.decision }} · {{ decision.actor }}{% if decision.reason %} · {{ decision.reason }}{% endif %}</li>{% endfor %}</ol>{% else %}<p>尚无计划决策。</p>{% endif %}
 </details>

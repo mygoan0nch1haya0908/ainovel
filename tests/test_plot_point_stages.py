@@ -118,6 +118,55 @@ def plot_plan(count=2):
                          for i in range(1,count+1)]}
 
 
+def test_missing_plot_bindings_are_restored_and_audited(session, ready_project, session_factory, clock):
+    from ainovel.models import WorkflowArtifact
+    from ainovel.models.audit import AuditEvent
+    service, stage, version = proposed_plot(session, ready_project)
+    service.approve_roadmap(stage.id, version.id, 'author')
+    workflow = service.start_next_batch(stage.id, 'author', 'fake', 'demo', 2).workflow
+    raw = plot_plan()
+    for chapter in raw['chapters']:
+        for field in ('slot_id', 'point_id', 'point_ordinal'):
+            del chapter[field]
+    provider = FakeProvider([response(raw, 1)])
+    orchestrator = make_orchestrator(session_factory, provider, clock)
+    assert orchestrator.advance(workflow.id).status == 'AWAITING_PLAN_APPROVAL'
+    session.expire_all()
+    artifact = session.query(WorkflowArtifact).filter_by(workflow_id=workflow.id, kind='batch_plan').one()
+    assert artifact.payload == plot_plan()
+    assert 'slot_id' not in raw['chapters'][0]
+    events = session.query(AuditEvent).filter_by(entity_id=workflow.id, action='plan_bindings_adapted').all()
+    assert len(events) == 1
+    assert events[0].details['fields'] == [
+        {'ordinal': i, 'fields': ['slot_id', 'point_id', 'point_ordinal']} for i in (1, 2)]
+    assert 'slot_id' in provider.requests[0].system_prompt
+    assert 'point_ordinal' in provider.requests[0].system_prompt
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize('defect', ['wrong_value', 'null_value', 'wrong_type', 'reversed', 'duplicate', 'missing_chapter', 'missing_goal'])
+def test_plot_binding_adapter_does_not_hide_invalid_plans(session, ready_project, session_factory, clock, defect):
+    from ainovel.models import WorkflowArtifact
+    service, stage, version = proposed_plot(session, ready_project)
+    service.approve_roadmap(stage.id, version.id, 'author')
+    workflow = service.start_next_batch(stage.id, 'author', 'fake', 'demo', 2).workflow
+    raw = plot_plan()
+    for chapter in raw['chapters']:
+        del chapter['slot_id']
+    if defect == 'wrong_value': raw['chapters'][0]['point_id'] = 'other'
+    elif defect == 'null_value': raw['chapters'][0]['slot_id'] = None
+    elif defect == 'wrong_type': raw['chapters'][0]['ordinal'] = '1'
+    elif defect == 'reversed': raw['chapters'].reverse()
+    elif defect == 'duplicate': raw['chapters'][1]['ordinal'] = 1
+    elif defect == 'missing_chapter': raw['chapters'].pop()
+    elif defect == 'missing_goal': del raw['chapters'][0]['goal']
+    provider = FakeProvider([response(raw, 1)])
+    outcome = make_orchestrator(session_factory, provider, clock).advance(workflow.id)
+    assert outcome.status != 'AWAITING_PLAN_APPROVAL'
+    assert session.query(WorkflowArtifact).filter_by(workflow_id=workflow.id, kind='batch_plan').count() == 0
+    assert len(provider.requests) == 1
+
+
 def test_plot_plan_refinement_gate_and_writer_context(session, ready_project, session_factory, clock):
     from ainovel.services.workflows import WorkflowService
     from ainovel.models import WorkflowStep

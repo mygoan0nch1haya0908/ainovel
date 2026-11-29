@@ -84,3 +84,13 @@ def test_new_test_workflow_uses_16000_planning_output(session, ready_project):
     snap = session.scalar(select(WorkflowPromptSnapshot).where(WorkflowPromptSnapshot.workflow_id == w.id,
         WorkflowPromptSnapshot.role == 'batch_planner'))
     assert snap.parameters['max_output_tokens'] == 16000
+
+
+def test_new_test_workflow_writer_budget_reaches_snapshot(session, ready_project):
+    from ainovel.chapter_test import CHAPTER_TEST_BUDGETS
+    from ainovel.services.workflows import WorkflowService
+    w = WorkflowService(session).start(ready_project.id, 'fake', 'demo', 1, CHAPTER_TEST_BUDGETS)
+    snap = session.scalar(select(WorkflowPromptSnapshot).where(
+        WorkflowPromptSnapshot.workflow_id == w.id, WorkflowPromptSnapshot.role == 'chapter_writer'))
+    assert w.writer_output_tokens == snap.parameters['max_output_tokens'] == 32000
+    assert w.planner_output_tokens == 16000

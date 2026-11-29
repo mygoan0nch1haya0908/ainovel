@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 
-ALEMBIC_HEAD_REVISION = "0013_author_revisions"
+ALEMBIC_HEAD_REVISION = "0017_review_notes"
 
 
 def create_engine_for_url(database_url: str) -> Engine:

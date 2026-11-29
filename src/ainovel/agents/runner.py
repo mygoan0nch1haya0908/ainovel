@@ -43,9 +43,25 @@ class AgentRunner:
         except Exception:
             raise ProviderUnavailable("provider is unavailable") from None
         response = self._validate_provider_response(response)
+        structured = response.structured
+        from ainovel.agents.contracts import PlotPointBatchPlanDraft
+        if result_type is PlotPointBatchPlanDraft:
+            from ainovel.agents.plan_bindings import restore_missing_bindings
+            structured = restore_missing_bindings(structured, request.input_payload)
+        from ainovel.agents.correction_contracts import CorrectionProposal
+        if result_type is CorrectionProposal:
+            from ainovel.agents.correction_paths import normalize_correction_paths
+            structured = normalize_correction_paths(structured, request.input_payload)
+        validation_type = result_type
         try:
-            result = result_type.model_validate(response.structured)
-        except ValidationError as validation_error:
+            if result_type is CorrectionProposal and request.input_payload.get('format') == 'correction_context_v2':
+                from ainovel.agents.correction_contracts import CompactCorrectionProposal
+                from ainovel.services.correction_context import expand_compact_correction
+                validation_type = CompactCorrectionProposal
+                structured = expand_compact_correction(structured, request.input_payload)
+                validation_type = result_type
+            result = result_type.model_validate(structured)
+        except (ValidationError, ValueError) as validation_error:
             reason = FailureReason.SCHEMA
             count = None
             if result_type is ChapterDraft:
@@ -67,9 +83,20 @@ class AgentRunner:
             failure.diagnostic = diagnostic_for_error(failure)
             from ainovel.agents.schema_diagnostics import safe_schema_issues
             failure.schema_issues = safe_schema_issues(
-                validation_error.errors(include_input=False, include_context=False, include_url=False),
-                result_type.model_json_schema(),
+                validation_error.errors(include_input=False, include_context=False, include_url=False)
+                if isinstance(validation_error, ValidationError) else [{'loc': ['corrections'], 'type': 'value_error'}],
+                validation_type.model_json_schema(),
             )
+            failure.schema_name = validation_type.__name__
+            from ainovel.agents.contracts import ChapterSummaryDelta
+            if result_type is ChapterSummaryDelta:
+                from ainovel.agents.schema_diagnostics import json_type
+                failure.schema_name = 'ChapterSummaryDelta'
+                for issue in failure.schema_issues:
+                    if issue['loc'] in (['summary'], ['state_delta']):
+                        field = issue['loc'][0]
+                        issue['expected_type'] = 'string' if field == 'summary' else 'object'
+                        issue['actual_type'] = json_type(structured[field]) if field in structured else 'missing'
             raise failure from None
         return AgentRunResult(result=result, response=response)
 

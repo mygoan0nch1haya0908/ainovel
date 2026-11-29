@@ -3,7 +3,7 @@ from ainovel.providers.diagnostics import FailureReason, ResponseFailure
 
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
 from math import isfinite
@@ -26,7 +26,7 @@ from ainovel.agents.contracts import (
     ChapterSummaryDelta,
     WorkChapterDraft,
 )
-from ainovel.agents.prompts import V2_AGENT_SCHEMAS
+from ainovel.agents.prompts import V2_AGENT_SCHEMAS, workflow_prompt
 from ainovel.agents.runner import AgentRunner
 from ainovel.context import RequiredContextOverflow, effective_input_capacity
 from ainovel.models.batch import Chapter, WritingBatch
@@ -90,6 +90,7 @@ _WAITING_FOR = {
     "PAUSED_PROVIDER": "provider",
     "PAUSED_CONTEXT_OVERFLOW": "context_budget",
     "PAUSED_ATTEMPTS": "attempts",
+    "PAUSED_AUTHOR_CONFIRMATION": "author_continue",
     "PAUSED_REVIEW": "review",
     "PAUSED_STALE_VERSION": "stale_outline",
 }
@@ -132,6 +133,9 @@ class WorkflowOrchestrator:
         clock: Clock | None = None,
         worker_id: str | None = None,
         request_timeout_seconds: float = 60.0,
+        writer_request_timeout_seconds: float | None = None,
+        coverage_request_timeout_seconds: float | None = None,
+        summary_request_timeout_seconds: float | None = None,
         provider_resolver: ProviderResolver | None = None,
     ) -> None:
         if (
@@ -152,16 +156,48 @@ class WorkflowOrchestrator:
         self._clock = clock or SystemClock()
         self._worker_id = worker_id or f"orchestrator-{uuid4()}"
         self._request_timeout_seconds = float(request_timeout_seconds)
+        writer_timeout = request_timeout_seconds if writer_request_timeout_seconds is None else writer_request_timeout_seconds
+        if (isinstance(writer_timeout, bool) or not isinstance(writer_timeout, (int, float))
+                or not isfinite(writer_timeout) or not 0 < writer_timeout <= 900):
+            raise ValueError('writer request timeout must be positive and at most 900 seconds')
+        self._writer_request_timeout_seconds = float(writer_timeout)
+        coverage_timeout = request_timeout_seconds if coverage_request_timeout_seconds is None else coverage_request_timeout_seconds
+        if (isinstance(coverage_timeout, bool) or not isinstance(coverage_timeout, (int, float))
+                or not isfinite(coverage_timeout) or not 0 < coverage_timeout <= 600):
+            raise ValueError('coverage request timeout must be positive and at most 600 seconds')
+        self._coverage_request_timeout_seconds = float(coverage_timeout)
+        summary_timeout = request_timeout_seconds if summary_request_timeout_seconds is None else summary_request_timeout_seconds
+        if (isinstance(summary_timeout, bool) or not isinstance(summary_timeout, (int, float))
+                or not isfinite(summary_timeout) or not 0 < summary_timeout <= 600):
+            raise ValueError('summary request timeout must be positive and at most 600 seconds')
+        self._summary_request_timeout_seconds = float(summary_timeout)
         self._providers: dict[tuple[str, str, str], ModelProvider] = {}
         self._attempt_responses: dict[str, ModelResponse] = {}
         self._attempt_validations: dict[str, dict[str, object]] = {}
+
+    def _step_request_timeout(self, kind: str) -> float:
+        if kind in {'CORRECTING','EXTRACTING_CHARACTERS','AUTHOR_EDIT'}:
+            from ainovel.agents.correction_policy import CORRECTION_TIMEOUT_SECONDS
+            return CORRECTION_TIMEOUT_SECONDS
+        if kind == 'WRITING':
+            return self._writer_request_timeout_seconds
+        if kind == 'VALIDATING_CHAPTER':
+            return self._coverage_request_timeout_seconds
+        if kind == 'SUMMARIZING':
+            return self._summary_request_timeout_seconds
+        return self._request_timeout_seconds
 
     def advance(self, workflow_id: str) -> AdvanceResult:
         service = self._workflow_service()
         try:
             service.recover_expired_claims(workflow_id, self._clock.now())
+            from ainovel.services.partial_approval import PartialApprovalService
+            PartialApprovalService(service.session).handoff_remaining_review(workflow_id)
             claim = service.claim_step(
-                workflow_id, EXECUTABLE_WORKFLOW_STATUSES, self._worker_id
+                workflow_id, EXECUTABLE_WORKFLOW_STATUSES, self._worker_id,
+                writer_lease_seconds=max(300, int(self._writer_request_timeout_seconds) + 120),
+                coverage_lease_seconds=max(300, int(self._coverage_request_timeout_seconds) + 120),
+                summary_lease_seconds=max(300, int(self._summary_request_timeout_seconds) + 120),
             )
         finally:
             service.session.close()
@@ -169,7 +205,27 @@ class WorkflowOrchestrator:
             return self._current_result(workflow_id)
         if claim.kind == "CREATING_CANDIDATE_BATCH":
             return self._create_candidate_batch(claim)
+        if claim.kind == 'SUMMARIZING':
+            from ainovel.services.creation_first import can_finish_locally, finish_local_memory
+            from ainovel.agents.memory_evidence import MemoryEvidenceError
+            try:
+                with self._session_factory() as session:
+                    if can_finish_locally(session, claim):
+                        finish_local_memory(session, claim, self._worker_id, self._clock.now())
+                        return self._current_result(workflow_id)
+            except (RequiredContextOverflow, MemoryEvidenceError) as error:
+                from ainovel.services.scoped_context import MemoryContextBlocked
+                if isinstance(error,MemoryEvidenceError):
+                    error=MemoryContextBlocked(['章节或人物记忆依据需要核对，请到已完成章节审阅页修正后继续。'])
+                with self._session_factory() as session:
+                    WorkflowService(session,clock=self._clock).pause_context_overflow(
+                        claim.id,self._worker_id,error,claim_revision=claim.revision)
+                return self._current_result(workflow_id)
         if claim.kind == 'WRITING':
+            from ainovel.services.creation_first import reuse_body
+            with self._session_factory() as session:
+                if reuse_body(session, claim, self._worker_id, self._clock.now()):
+                    return self._current_result(workflow_id)
             from ainovel.services.revision_inheritance import reuse_unselected_chapter
             try:
                 with self._session_factory() as session:
@@ -182,9 +238,20 @@ class WorkflowOrchestrator:
                 return self._current_result(workflow_id)
         budget_service = self._workflow_service()
         try:
+            budget_workflow = budget_service.session.get(GenerationWorkflow,claim.workflow_id)
+            try:
+                budget_capabilities = self._provider(claim).capabilities(budget_workflow.model_name)
+            except ProviderError as error:
+                budget_service.pause_provider_failure(claim.id,self._worker_id,error,claim_revision=claim.revision)
+                return self._current_result(workflow_id)
+            except Exception:
+                budget_service.pause_provider_failure(claim.id,self._worker_id,
+                    ProviderUnavailable('provider is unavailable'),claim_revision=claim.revision)
+                return self._current_result(workflow_id)
             if not budget_service.preflight_model_budget(
-                claim.id, self._worker_id, claim_revision=claim.revision
+                claim.id, self._worker_id, claim_revision=claim.revision, capabilities=budget_capabilities
             ):
+                self._stop_backfill(claim)
                 return self._current_result(workflow_id)
         finally:
             budget_service.session.close()
@@ -213,6 +280,7 @@ class WorkflowOrchestrator:
                 )
             finally:
                 overflow_service.session.close()
+            self._stop_backfill(claim)
             return self._current_result(workflow_id)
         except ProviderError as error:
             provider_service = self._workflow_service()
@@ -222,13 +290,14 @@ class WorkflowOrchestrator:
                 )
             finally:
                 provider_service.session.close()
+            self._stop_backfill(claim)
             return self._current_result(workflow_id)
 
         attempt_service = self._workflow_service()
         try:
             try:
                 attempt = attempt_service.record_attempt_start(
-                    claim.id, digest_request(request), claim_revision=claim.revision
+                    claim.id, digest_request(request), claim_revision=claim.revision, request=request, capabilities=budget_capabilities
                 )
             except ValueError:
                 current = self._current_result(workflow_id)
@@ -238,6 +307,10 @@ class WorkflowOrchestrator:
         finally:
             attempt_service.session.close()
         try:
+            if claim.kind in {'CORRECTING','REVIEWING'}:
+                with self._session_factory() as session:
+                    from ainovel.services.automatic_correction import AutomaticCorrectionService
+                    AutomaticCorrectionService(session).reserve_attempt(claim.id,attempt.id)
             from ainovel.services.project_llm_guard import project_call
             with project_call(self._session_factory, project_id, attempt.id):
                 run = self._runner.run_with_response(
@@ -275,7 +348,34 @@ class WorkflowOrchestrator:
     def _workflow_service(self) -> WorkflowService:
         return WorkflowService(self._session_factory(), clock=self._clock)
 
+    def _stop_backfill(self, step):
+        if step.kind == 'EXTRACTING_CHARACTERS':
+            from ainovel.services.character_backfill import CharacterBackfillService
+            with self._session_factory() as session:
+                CharacterBackfillService(session).fail(step.id)
+
     def _build_request(self, step: WorkflowStep) -> ModelRequest:
+        if step.kind == 'AUTHOR_EDIT':
+            from ainovel.services.author_edits import AuthorEditService
+            with self._session_factory() as session:
+                try:
+                    return AuthorEditService(session).build_request(step,
+                        self._provider(step).capabilities(session.get(GenerationWorkflow, step.workflow_id).model_name),
+                        self._step_request_timeout(step.kind))
+                except ValueError as error:
+                    raise ProviderProtocolError(str(error)) from error
+        from ainovel.services.creation_first import enabled, light_request
+        if step.kind=='VALIDATING_CHAPTER':
+            with self._session_factory() as session:
+                if enabled(session,step.workflow_id):
+                    return light_request(session,self,step)
+        request = self._build_base_request(step)
+        from ainovel.services.creation_first import adapt_request
+        with self._session_factory() as session:
+            from ainovel.services.review_notes import attach_notes
+            return attach_notes(session, adapt_request(session, request, step), step)
+
+    def _build_base_request(self, step: WorkflowStep) -> ModelRequest:
         self._ensure_summary_indexes(step.workflow_id)
         if step.kind == "REVIEWING":
             self._ensure_review_evidence(step.id)
@@ -287,14 +387,24 @@ class WorkflowOrchestrator:
             if workflow is None:
                 raise ValueError("workflow not found")
             role = STEP_PROMPT_ROLES.get(persisted_step.kind)
+            from ainovel.services.memory_first import MemoryFirstService, policy as memory_policy
+            if persisted_step.kind == 'SUMMARIZING' and memory_policy(session,workflow.id):
+                try:
+                    return MemoryFirstService(session).build_request(workflow,persisted_step,
+                        self._chapter_plan(session,workflow,persisted_step.ordinal),
+                        self._provider(persisted_step).capabilities(workflow.model_name),
+                        self._step_request_timeout(persisted_step.kind))
+                except ValueError:
+                    from ainovel.services.scoped_context import MemoryContextBlocked
+                    raise MemoryContextBlocked(['章节或记忆来源已变化；请在已完成章节审阅页核对正文与状态变化后继续。']) from None
             from ainovel.services.scoped_context import ScopedContextService, MemoryContextBlocked, active_policy
             policy = active_policy(session, workflow.id)
-            if policy is not None and policy.strategy == 'scoped_story_v1':
+            if policy is not None and policy.strategy == 'scoped_story_v1' and persisted_step.kind not in {'CORRECTING','EXTRACTING_CHARACTERS'}:
                 scoped = ScopedContextService(session)
                 try:
                     request = scoped.build_request(workflow.id, persisted_step.id,
                         capabilities=self._provider(persisted_step).capabilities(workflow.model_name),
-                        timeout_seconds=self._request_timeout_seconds)
+                        timeout_seconds=self._step_request_timeout(persisted_step.kind))
                 except RequiredContextOverflow:
                     raise
                 except ValueError:
@@ -316,12 +426,16 @@ class WorkflowOrchestrator:
             )
             if snapshot is None:
                 raise ValueError("workflow prompt snapshot not found")
+            if persisted_step.kind == 'SUMMARIZING':
+                from ainovel.services.character_memory import character_snapshot
+                snapshot = character_snapshot(session, workflow.id) or snapshot
             payload = self._task_payload(session, workflow, persisted_step)
             from ainovel.services.stages import StageService
 
-            stage_context = StageService(session).workflow_context(
+            stage_context = None if persisted_step.kind in {'CORRECTING','EXTRACTING_CHARACTERS'} else StageService(session).workflow_context(
                 workflow.id, persisted_step.ordinal,
                 include_roadmap=persisted_step.kind == "PLANNING",
+                scoped_memory=bool(memory_policy(session,workflow.id)),
             )
             scoped_outline_keys = set()
             if stage_context is not None:
@@ -336,12 +450,16 @@ class WorkflowOrchestrator:
             configured_output = self._positive_snapshot_parameter(
                 snapshot, "max_output_tokens"
             )
+            if persisted_step.kind == 'CORRECTING' and not snapshot.parameters.get('output_capacity_v1'):
+                from ainovel.agents.correction_policy import CORRECTION_OUTPUT_TOKENS
+                configured_output = CORRECTION_OUTPUT_TOKENS
             provider = self._provider(persisted_step)
             try:
                 capabilities = provider.capabilities(workflow.model_name)
-                output_tokens = min(
-                    configured_output, capabilities.max_output_tokens
-                )
+                from ainovel.services.output_capacity import step_output
+                output_tokens = step_output(session, workflow, persisted_step,
+                    min(configured_output, WorkflowService(session)._configured_step_token_budget(workflow,persisted_step)[1]),
+                    model_limit=capabilities.max_output_tokens)
             except ProviderError:
                 raise
             except Exception:
@@ -357,7 +475,7 @@ class WorkflowOrchestrator:
                     "provider_capacity", configured_input, 0
                 ) from None
 
-            uses_context = persisted_step.kind != "SUMMARIZING"
+            uses_context = persisted_step.kind not in {"SUMMARIZING", "CORRECTING", "EXTRACTING_CHARACTERS"}
             if uses_context:
                 payload["context_packet"] = {
                     "packet_id": "0" * 36,
@@ -387,6 +505,10 @@ class WorkflowOrchestrator:
             candidates = ContextBuilder(session).candidates_for_step(
                 workflow.id, persisted_step.id
             )
+            provided = {item['summary_artifact_id'] for item in payload.get('previous_official_summaries', [])}
+            if provided:
+                candidates = [c for c in candidates if not (
+                    c.source_type in ('chapter_summary','chapter_summary_delta','event_chain') and c.stable_key.split(':',1)[-1] in provided)]
             if scoped_outline_keys:
                 # The frozen stage node already carries the applicable hint.
                 # Do not reintroduce it as global context for later chapters.
@@ -405,15 +527,10 @@ class WorkflowOrchestrator:
                     "fixed_overhead_tokens": fixed_overhead,
                 },
             )
-            payload["context_packet"] = self._packet_payload(session, packet.id)
-            request = self._request(
-                workflow,
-                persisted_step,
-                snapshot,
-                payload,
-                input_capacity,
-                output_tokens,
-            )
+            request = replace(provisional, input_payload={
+                **provisional.input_payload,
+                "context_packet": self._packet_payload(session, packet.id),
+            })
             request = self._trim_to_serialized_capacity(
                 session, packet, request, estimator, input_capacity
             )
@@ -437,6 +554,16 @@ class WorkflowOrchestrator:
             return provider
 
     def _result_type(self, step: WorkflowStep) -> type[BaseModel]:
+        if step.kind=='AUTHOR_EDIT':
+            from ainovel.services.author_edits import proposal_schema
+            with self._session_factory() as session:
+                return proposal_schema(session,step.id)
+        if step.kind=='EXTRACTING_CHARACTERS':
+            from ainovel.agents.correction_contracts import CharacterExtraction
+            return CharacterExtraction
+        if step.kind=='CORRECTING':
+            from ainovel.agents.correction_contracts import CorrectionProposal
+            return CorrectionProposal
         from ainovel.services.workflows import planning_schema_for_workflow
         with self._session_factory() as session:
             workflow = session.get(GenerationWorkflow, step.workflow_id)
@@ -449,6 +576,19 @@ class WorkflowOrchestrator:
             )
             if step.kind == 'PLANNING':
                 result_type = planning_schema_for_workflow(session, workflow.id)
+            from ainovel.services.creation_first import enabled
+            if enabled(session, workflow.id):
+                from ainovel.agents.creation_first import CreativeDraft, LightReview
+                result_type = {'WRITING': CreativeDraft, 'VALIDATING_CHAPTER': LightReview}.get(step.kind, result_type)
+            if step.kind == 'SUMMARIZING':
+                from ainovel.services.character_memory import character_snapshot
+                if character_snapshot(session,workflow.id):
+                    from ainovel.agents.correction_contracts import ChapterSummaryWithCharacters
+                    result_type=ChapterSummaryWithCharacters
+                from ainovel.services.memory_first import policy as memory_policy
+                if memory_policy(session,workflow.id):
+                    from ainovel.agents.memory_first import MemoryPatch
+                    result_type=MemoryPatch
             session.rollback()
         if result_type is None:
             raise ValueError("workflow step does not have a result schema")
@@ -464,6 +604,12 @@ class WorkflowOrchestrator:
         try:
             workflow = service.fail_attempt(attempt_id, error, response=response)
             workflow_id = workflow.id
+            from ainovel.models import ModelAttempt
+            from ainovel.services.automatic_correction import AutomaticCorrectionService
+            attempt=service.session.get(ModelAttempt,attempt_id)
+            AutomaticCorrectionService(service.session).fail(attempt.step_id)
+            from ainovel.services.character_backfill import CharacterBackfillService
+            CharacterBackfillService(service.session).fail(attempt.step_id)
         finally:
             service.session.close()
         return self._current_result(workflow_id)
@@ -481,6 +627,11 @@ class WorkflowOrchestrator:
             and bool(result.evidence_queries)
         )
         generation_version = self._generation_version(step.workflow_id)
+        if step.kind=='REVIEWING':
+            with self._session_factory() as session:
+                from ainovel.services.automatic_correction import AutomaticCorrectionService
+                if AutomaticCorrectionService(session).for_step(step.id):
+                    finalize_step=True
         if (
             generation_version == 2
             and step.kind == "WRITING"
@@ -490,17 +641,46 @@ class WorkflowOrchestrator:
             finalize_step = False
         service = self._workflow_service()
         try:
+            from ainovel.services.character_memory import CharacterEvidenceError
+            from ainovel.agents.memory_first import MemoryPatch
+            from ainovel.services.memory_first import MemoryFirstService, MemoryEvidenceError
             try:
+                if isinstance(result,MemoryPatch):
+                    try:
+                        result=MemoryFirstService(service.session).materialize(step.workflow_id,step.ordinal,result)
+                    except MemoryEvidenceError:
+                        raise
+                    except ValueError as error:
+                        raise MemoryEvidenceError('patch_invalid') from error
                 artifact = service.complete_attempt(
                     attempt_id, response, result, finalize_step=finalize_step
                 )
             except StaleOutlineCompletion:
+                self._stop_backfill(step)
                 return self._current_result(step.workflow_id)
+            except CharacterEvidenceError:
+                return self._record_failure(attempt_id,
+                    ResponseFailure(FailureReason.CHARACTER_EVIDENCE), response)
+            except MemoryEvidenceError as error:
+                failure=ResponseFailure(FailureReason.MEMORY_EVIDENCE)
+                failure.memory_issue=error.issue
+                return self._record_failure(attempt_id,failure,response)
+            except ValueError:
+                if step.kind != 'AUTHOR_EDIT':
+                    raise
+                service.session.rollback()
+                return self._record_failure(attempt_id, ProviderProtocolError(
+                    '局部修改未通过校验：原文定位、修改范围、字数或来源版本不符。正文未改变；请调整意见后再提交。'), response)
         finally:
             service.session.close()
 
         if artifact is None:
             return self._current_result(step.workflow_id)
+
+        if step.kind in {'CORRECTING','REVIEWING'}:
+            with self._session_factory() as session:
+                from ainovel.services.automatic_correction import AutomaticCorrectionService
+                AutomaticCorrectionService(session).after_completion(step.id,attempt_id)
 
         if step.kind == "WRITING" and generation_version == 1:
             self._persist_validation_artifact(
@@ -511,6 +691,11 @@ class WorkflowOrchestrator:
                 ContextIndexService(session).index_workflow_artifact(artifact.id)
         elif step.kind == "REVIEWING" and not finalize_step:
             self._ensure_review_evidence(step.id)
+
+        if step.kind == 'REVIEWING' and finalize_step:
+            with self._session_factory() as session:
+                from ainovel.services.automatic_correction import AutomaticCorrectionService
+                AutomaticCorrectionService(session).maybe_start_automatic(step.workflow_id)
 
         current = self._current_result(step.workflow_id)
         return AdvanceResult(
@@ -542,17 +727,33 @@ class WorkflowOrchestrator:
         session: Session,
         workflow: GenerationWorkflow,
         step: WorkflowStep,
-        *, readonly: bool = False,
+        *, readonly: bool = False, scoped_packet: bool = False,
     ) -> dict[str, object]:
         from ainovel.services.revision_context import build_revision_input
-        payload = self._base_task_payload(session, workflow, step, readonly=readonly)
+        payload = self._base_task_payload(session, workflow, step, readonly=readonly, scoped_packet=scoped_packet)
         revision = build_revision_input(session, workflow.id, STEP_PROMPT_ROLES.get(step.kind), step.ordinal)
         if revision is not None:
             payload['author_revision'] = revision
+        if step.kind == 'WRITING':
+            from ainovel.models import AuditEvent
+            event=session.scalar(select(AuditEvent).where(AuditEvent.entity_id==workflow.id,
+                AuditEvent.action=='partial_revision_prepared').order_by(AuditEvent.created_at.desc(),AuditEvent.id.desc()))
+            if event and step.ordinal >= event.details['from_ordinal']:
+                payload['author_revision']={'feedback':event.details['feedback'],
+                    'instruction':'按作者意见修订未批准章节，保持已批准前缀与计划不变；后续章节须适配修订后的连续性。'}
         return payload
 
     @classmethod
-    def _base_task_payload(self, session, workflow, step, *, readonly=False):
+    def _base_task_payload(self, session, workflow, step, *, readonly=False, scoped_packet=False):
+        if step.kind=='EXTRACTING_CHARACTERS':
+            from ainovel.services.character_backfill import CharacterBackfillService
+            try:
+                return CharacterBackfillService(session).request_payload(step.id)
+            except ValueError as error:
+                raise ProviderProtocolError('character extraction source or authorization changed') from error
+        if step.kind=='CORRECTING':
+            from ainovel.services.automatic_correction import AutomaticCorrectionService
+            return AutomaticCorrectionService(session).proposal_input(step.id)
         if step.kind == "PLANNING":
             project = session.get(NovelProject, workflow.project_id)
             constitution = (
@@ -565,11 +766,6 @@ class WorkflowOrchestrator:
             )
             if project is None or constitution is None or not constitution.author_approved:
                 raise ValueError("workflow project constitution is invalid")
-            outline_nodes = session.scalars(
-                select(OutlineNode)
-                .where(OutlineNode.outline_version_id == workflow.base_outline_version_id)
-                .order_by(OutlineNode.order, OutlineNode.stable_key)
-            ).all()
             chapter_count, visible_count = session.execute(
                 select(
                     func.count(Chapter.id),
@@ -579,10 +775,21 @@ class WorkflowOrchestrator:
                     Chapter.official_chapter_number.is_not(None),
                 )
             ).one()
-            return {
-                "project_constitution": deepcopy(constitution.content),
+            payload = {
                 "official_outline_id": workflow.base_outline_version_id,
-                "official_outline_tree": [
+                "requested_chapters": workflow.requested_chapters,
+                "official_chapter_statistics": {
+                    "chapter_count": chapter_count,
+                    "visible_character_count": visible_count,
+                },
+                "budgets": self._budget_payload(workflow),
+            }
+            if not scoped_packet:
+                outline_nodes = session.scalars(select(OutlineNode)
+                    .where(OutlineNode.outline_version_id == workflow.base_outline_version_id)
+                    .order_by(OutlineNode.order, OutlineNode.stable_key)).all()
+                payload["project_constitution"] = deepcopy(constitution.content)
+                payload["official_outline_tree"] = [
                     {
                         "stable_key": node.stable_key,
                         "parent_key": node.parent_key,
@@ -593,27 +800,45 @@ class WorkflowOrchestrator:
                         "author_locked": node.author_locked,
                     }
                     for node in outline_nodes
-                ],
-                "requested_chapters": workflow.requested_chapters,
-                "official_chapter_statistics": {
-                    "chapter_count": chapter_count,
-                    "visible_character_count": visible_count,
-                },
-                "budgets": self._budget_payload(workflow),
-            }
+                ]
+            return payload
         if step.kind == "WRITING":
+            from ainovel.agents.writing_requirements import length_requirement
             chapter_plan = self._chapter_plan(session, workflow, step.ordinal)
             payload = {
+                "length_requirement": length_requirement(),
                 "ordinal": step.ordinal,
                 "chapter_plan": chapter_plan,
-                "previous_candidate_summaries": self._prior_summaries(
-                    session, workflow, step.ordinal
-                ),
             }
+            if not scoped_packet:
+                payload["previous_candidate_summaries"] = self._prior_summaries(session, workflow, step.ordinal)
+            from ainovel.services.memory_first import MemoryFirstService, policy as memory_policy
+            if memory_policy(session,workflow.id):
+                memory=MemoryFirstService(session)
+                query=_canonical_json(chapter_plan)
+                payload['active_memory'],payload['candidate_state']=memory.context_state(workflow,step.ordinal,query)
+            from ainovel.services.partial_approval import approved_through
+            submitted = 0 if scoped_packet else approved_through(session, workflow.id)
+            if submitted:
+                records=ContextIndexService(session)._official_memory_records(workflow.project_id)
+                validated={r['source_id'] for r in records if r['source_type']=='chapter_summary'}
+                formal=[]
+                for item in payload['previous_candidate_summaries']:
+                    if item['ordinal']<=submitted:
+                        artifact=self._active_artifact_for_ordinal(session,workflow.id,'chapter_summary_delta',item['ordinal'])
+                        if artifact.id not in validated:
+                            raise ValueError('approved summary provenance missing')
+                        formal.append({**item,'approved':True,'summary_artifact_id':artifact.id})
+                payload['previous_candidate_summaries']=[i for i in payload['previous_candidate_summaries'] if i['ordinal']>submitted]
+                payload['previous_official_summaries']=formal
             if workflow.generation_version == 2:
                 state = DraftRepairService(session).get_for_writing_step(step.id)
                 if state is not None:
                     payload["repair"] = repair_payload(state)
+            from ainovel.services.character_memory import CharacterMemoryService
+            people=CharacterMemoryService(session).candidates(workflow.id,step.ordinal)
+            if people:
+                payload['candidate_characters']=people
             return payload
         if step.kind == "VALIDATING_CHAPTER":
             state = session.scalar(
@@ -632,19 +857,32 @@ class WorkflowOrchestrator:
                 "draft": deepcopy(state.latest_payload),
             }
         if step.kind == "SUMMARIZING":
+            from ainovel.services.memory_first import MemoryFirstService, policy as memory_policy
+            if memory_policy(session,workflow.id):
+                return MemoryFirstService(session).request_payload(workflow,step,self._chapter_plan(session,workflow,step.ordinal))
             chapter = self._active_artifact_for_ordinal(
                 session, workflow.id, "chapter_draft", step.ordinal
             )
             if chapter is None:
                 raise ValueError("summarizer requires the generated chapter")
-            return {
+            payload = {
                 "chapter": deepcopy(chapter.payload),
                 "chapter_plan": self._chapter_plan(
                     session, workflow, step.ordinal
                 ),
             }
+            from ainovel.services.character_memory import character_snapshot
+            if character_snapshot(session, workflow.id):
+                payload["body_source"] = {"source_id":chapter.id,"source_version":chapter.content_hash,
+                    "content_hash":chapter.content_hash,"field_path":"/body"}
+            return payload
         if step.kind == "REVIEWING":
-            return self._reviewer_payload(session, workflow, step, readonly=readonly)
+            payload=self._reviewer_payload(session, workflow, step, readonly=readonly)
+            from ainovel.services.writing_maintenance import maintenance_enabled
+            if maintenance_enabled(session,workflow.id):
+                from ainovel.services.character_review import review_character_context
+                payload['character_consistency']=review_character_context(session,workflow,payload)
+            return payload
         raise ValueError("workflow step does not use a task payload")
 
     def _request(
@@ -656,14 +894,17 @@ class WorkflowOrchestrator:
         input_capacity: int,
         output_tokens: int,
     ) -> ModelRequest:
+        system_prompt, output_schema = workflow_prompt(
+            snapshot.prompt_body, deepcopy(snapshot.output_schema), step.kind, payload,
+        )
         return ModelRequest(
             model=workflow.model_name,
-            system_prompt=snapshot.prompt_body,
+            system_prompt=system_prompt,
             input_payload=deepcopy(payload),
-            output_schema=deepcopy(snapshot.output_schema),
+            output_schema=output_schema,
             max_input_tokens=input_capacity,
             max_output_tokens=output_tokens,
-            timeout_seconds=self._request_timeout_seconds,
+            timeout_seconds=self._step_request_timeout(step.kind),
             metadata={
                 "agent_role": STEP_PROMPT_ROLES[step.kind],
                 "schema_name": STEP_RESULT_KINDS[step.kind],
@@ -791,6 +1032,10 @@ class WorkflowOrchestrator:
         ).all()
         if len(rows) != ordinal - 1:
             raise ValueError("writer requires every previous candidate summary")
+        from ainovel.services.memory_first import policy as memory_policy
+        if memory_policy(session,workflow.id):
+            from ainovel.agents.memory_first import short_digest
+            return [{'ordinal':row.ordinal,'summary':short_digest(row.payload['summary'])} for row in rows[-2:]]
         return [
             {
                 "ordinal": row.ordinal,
@@ -808,6 +1053,10 @@ class WorkflowOrchestrator:
         step: WorkflowStep,
         *, readonly: bool = False,
     ) -> dict[str, object]:
+        from ainovel.services.partial_approval import active_segment, PartialApprovalService
+        segment = active_segment(session, workflow.id)
+        if segment and segment.artifact_manifest.get("review_step_id") == step.id:
+            return PartialApprovalService(session).review_input(segment.id)
         plan = self._plan_artifact(session, workflow.id)
         reports: list[dict[str, object]] = []
         for ordinal in range(1, workflow.requested_chapters + 1):
@@ -830,6 +1079,14 @@ class WorkflowOrchestrator:
                     "validation_results": validation,
                 }
             )
+        return {
+            "approved_batch_plan": deepcopy(plan.payload),
+            "chapter_reports": reports,
+            "evidence": self._review_evidence_payload(session, workflow, step),
+        }
+
+    @staticmethod
+    def _review_evidence_payload(session, workflow, step):
         evidence_rows = session.scalars(
             select(WorkflowArtifact)
             .where(
@@ -839,10 +1096,9 @@ class WorkflowOrchestrator:
             )
             .order_by(WorkflowArtifact.created_at, WorkflowArtifact.id)
         ).all()
-        return {
-            "approved_batch_plan": deepcopy(plan.payload),
-            "chapter_reports": reports,
-            "evidence": [
+        for artifact in evidence_rows:
+            ContextIndexService(session)._canonical_excerpt_text(artifact, workflow)
+        return [
                 {
                     "query": artifact.payload["query"],
                     "canonical_source_type": artifact.payload[
@@ -856,8 +1112,7 @@ class WorkflowOrchestrator:
                     "text": artifact.text_content,
                 }
                 for artifact in evidence_rows
-            ],
-        }
+            ]
 
     @staticmethod
     def _packet_payload(session: Session, packet_id: str) -> dict[str, object]:
@@ -934,18 +1189,10 @@ class WorkflowOrchestrator:
                 )
             )
             session.commit()
-            payload = deepcopy(current.input_payload)
-            payload["context_packet"] = self._packet_payload(session, packet.id)
-            current = ModelRequest(
-                model=current.model,
-                system_prompt=current.system_prompt,
-                input_payload=payload,
-                output_schema=deepcopy(current.output_schema),
-                max_input_tokens=current.max_input_tokens,
-                max_output_tokens=current.max_output_tokens,
-                timeout_seconds=current.timeout_seconds,
-                metadata=deepcopy(current.metadata),
-            )
+            current = replace(current, input_payload={
+                **current.input_payload,
+                "context_packet": self._packet_payload(session, packet.id),
+            })
         return current
 
     def _validate_business_result(
@@ -1311,11 +1558,13 @@ class WorkflowOrchestrator:
             if persisted_step is None or workflow is None:
                 raise ValueError("candidate batch step is invalid")
             self._require_candidate_lease(persisted_step)
-            batch = session.scalar(
-                select(WritingBatch).where(
-                    WritingBatch.source_workflow_id == workflow.id
-                )
-            )
+            from ainovel.services.partial_approval import active_segment, PartialApprovalService
+            segment = active_segment(session, workflow.id)
+            if segment and segment.artifact_manifest.get("candidate_step_id") == step.id:
+                result = PartialApprovalService(session).create_candidate(workflow.id, step.id, now=self._clock.now())
+                return AdvanceResult(result.id, result.status, step.kind, "author", result.candidate_batch_id)
+            from ainovel.services.partial_approval import legacy_batch
+            batch = legacy_batch(session, workflow.id)
             batch_id = batch.id if batch is not None else None
             batch_status = batch.status if batch is not None else None
             workflow_id = workflow.id
@@ -1337,11 +1586,7 @@ class WorkflowOrchestrator:
                     batch_status = batch.status
             except Exception:
                 with self._session_factory() as session:
-                    batch = session.scalar(
-                        select(WritingBatch).where(
-                            WritingBatch.source_workflow_id == workflow_id
-                        )
-                    )
+                    batch = legacy_batch(session, workflow_id)
                     batch_id = batch.id if batch is not None else None
                     batch_status = batch.status if batch is not None else None
                     session.rollback()

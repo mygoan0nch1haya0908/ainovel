@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+import re
 from uuid import uuid4
 
 from sqlalchemy import select, update
@@ -43,6 +44,7 @@ def repair_payload(state: ChapterDraftRepair) -> dict[str, object]:
         "draft": deepcopy(state.latest_payload),
         "visible_count": state.visible_count,
         "minimum_gap": MIN_CHAPTER_CHARACTERS - state.visible_count,
+        "target_gap": max(0, REPAIR_TARGET_CHARACTERS - state.visible_count),
         "target_characters": REPAIR_TARGET_CHARACTERS,
         "instruction": "在已批准场景内扩写，返回完整修订章；不得提前消耗后续事件或重复填充。",
     }
@@ -209,10 +211,25 @@ def persist_work_draft(
 
 
 def coverage_excerpt_is_valid(body: object, excerpt: object) -> bool:
-    return (
-        isinstance(body, str) and isinstance(excerpt, str)
-        and bool(excerpt.strip()) and excerpt in body
-    )
+    if not isinstance(body, str) or not isinstance(excerpt, str) or not excerpt.strip():
+        return False
+    if excerpt in body:
+        return True
+    # Compatibility for quotations shortened by the reviewer, never fuzzy
+    # matching or invented evidence. Every substantive fragment must occur
+    # exactly once, in the quoted order, without overlapping another fragment.
+    parts = [part.strip() for part in re.split(r'…+|\.{3,}', excerpt) if part.strip()]
+    if len(parts) < 2:
+        return False
+    end = 0
+    for part in parts:
+        if sum(c.isalnum() for c in part) < 8:
+            return False
+        start = body.find(part)
+        if start < end or body.find(part, start + 1) != -1:
+            return False
+        end = start + len(part)
+    return True
 
 
 def coverage_is_valid(
@@ -234,6 +251,69 @@ def coverage_is_valid(
     return True
 
 
+def recover_saved_coverage(session: Session, workflow_id: str, expected_revision: int) -> None:
+    """Revalidate a paused saved verdict locally; never replay its model call."""
+    from ainovel.models import NovelProject
+    from ainovel.services.workflows import WorkflowService
+    from ainovel.services.partial_approval import active_segment
+    from ainovel.services.creation_first import open_blockers
+    try:
+        session.expire_all()
+        w = session.get(GenerationWorkflow, workflow_id)
+        if not w or w.revision != expected_revision or w.status != 'PAUSED_REVIEW':
+            raise ValueError('saved coverage recovery conflict')
+        project = session.get(NovelProject, w.project_id)
+        service = WorkflowService(session)
+        if (not project or project.active_workflow_id != w.id
+                or not service._inputs_are_current(w, project)
+                or active_segment(session, w.id) or open_blockers(session, w.id)
+                or session.scalar(select(WorkflowStep.id).where(
+                    WorkflowStep.workflow_id == w.id,
+                    (WorkflowStep.status == 'RUNNING') | WorkflowStep.lease_owner.is_not(None)))):
+            raise ValueError('workflow is not idle or inputs changed')
+        step = session.scalar(select(WorkflowStep).where(
+            WorkflowStep.workflow_id == w.id, WorkflowStep.position == w.current_position))
+        if not step or step.kind != 'VALIDATING_CHAPTER' or step.status != 'PAUSED':
+            raise ValueError('not a paused chapter check')
+        saved = session.get(WorkflowArtifact, step.active_artifact_id)
+        attempt = session.scalar(select(ModelAttempt).where(
+            ModelAttempt.step_id == step.id, ModelAttempt.attempt_number == step.attempt_count))
+        state = _state_for_ordinal(session, w.id, step.ordinal)
+        writer = session.get(WorkflowStep, state.writing_step_id) if state else None
+        draft = session.get(WorkflowArtifact, writer.active_artifact_id) if writer else None
+        next_step = session.scalar(select(WorkflowStep).where(
+            WorkflowStep.workflow_id == w.id, WorkflowStep.position == step.position + 1))
+        if (not saved or saved.step_id != step.id or saved.kind != 'chapter_coverage'
+                or not attempt or attempt.status != 'COMPLETED'
+                or not draft or writer.status != 'COMPLETED'
+                or draft.payload != state.latest_payload or draft.created_at > saved.created_at
+                or not coverage_is_valid(session, step, saved.payload)
+                or any(c.get('level', 4) >= 4 for c in saved.payload.get('conflicts', []))
+                or not next_step or next_step.kind != 'SUMMARIZING'
+                or next_step.ordinal != step.ordinal or next_step.status != 'PENDING'):
+            raise ValueError('saved coverage cannot safely recover this draft')
+        claimed = session.execute(update(GenerationWorkflow).where(
+            GenerationWorkflow.id == w.id, GenerationWorkflow.revision == expected_revision,
+            GenerationWorkflow.status == 'PAUSED_REVIEW',
+            GenerationWorkflow.current_position == step.position).values(
+                status='GENERATING_CHAPTERS', current_position=next_step.position,
+                revision=expected_revision + 1, last_error_code=None, last_error_detail=None))
+        if claimed.rowcount != 1:
+            raise ValueError('workflow changed during recovery')
+        promoted = promote_work_draft(session, w, step)
+        session.add(promoted)
+        step.status = 'COMPLETED'
+        step.active_artifact_id = promoted.id
+        step.revision += 1
+        service._add_audit(w.project_id, w.id, 'saved_coverage_recovered', 'system',
+            {'coverage_id': saved.id, 'body_hash': promoted.content_hash,
+             'ordinal': step.ordinal, 'additional_model_calls': 0})
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+
 def promote_work_draft(
     session: Session,
     workflow: GenerationWorkflow,
@@ -244,14 +324,17 @@ def promote_work_draft(
     )
     if state is None or state.visible_count < MIN_CHAPTER_CHARACTERS:
         raise ValueError("coverage promotion requires an accepted work draft")
+    body = state.latest_payload["body"]
     existing = session.scalar(
         select(WorkflowArtifact).where(
             WorkflowArtifact.workflow_id == workflow.id,
             WorkflowArtifact.kind == "chapter_draft",
             WorkflowArtifact.ordinal == coverage_step.ordinal,
+            WorkflowArtifact.content_hash == sha256(body.encode("utf-8")).hexdigest(),
         )
+        .order_by(WorkflowArtifact.created_at.desc(),WorkflowArtifact.id.desc()).limit(1)
     )
-    if existing is not None:
+    if existing is not None and existing.payload==state.latest_payload:
         return existing
     body = state.latest_payload["body"]
     return WorkflowArtifact(

@@ -12,12 +12,27 @@ def bind_for_test(session, workflow, card):
     session.commit()
 
 
-def test_orchestrator_uses_scoped_packet_and_saves_provenance(session, ready_project, session_factory, clock):
+def test_orchestrator_uses_scoped_packet_and_saves_provenance(session, ready_project, session_factory, clock, monkeypatch):
+    from ainovel.services.scoped_context import ScopedContextService
+    from ainovel.services.stages import StageService
+
     workflow, step, card, version = scoped_fixture(session, ready_project)
     bind_for_test(session, workflow, card)
+    stage_context = StageService.workflow_context
+    includes_roadmap = []
+
+    def capture(self, *args, **kwargs):
+        includes_roadmap.append(kwargs.get('include_roadmap', False))
+        return stage_context(self, *args, **kwargs)
+
+    monkeypatch.setattr(StageService, 'workflow_context', capture)
     provider = FakeProvider([])
     orchestrator = make_orchestrator(session_factory, provider, clock)
+    preview = ScopedContextService(session).preview(workflow.id, step.id)
+    assert preview.legacy_estimated_tokens > 0 and True in includes_roadmap
+    includes_roadmap.clear()
     request = orchestrator._build_request(step)
+    assert includes_roadmap and True not in includes_roadmap
     assert 'project_constitution' not in request.input_payload
     assert 'roadmap' not in request.input_payload['stage']
     assert request.input_payload['context_packet']['items']

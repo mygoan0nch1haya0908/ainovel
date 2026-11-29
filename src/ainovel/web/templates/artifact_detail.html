@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block title %}历史内容 · AI 小说工作台{% endblock %}
+{% block content %}
+<p><a href="/workflows/{{ workflow.id }}/artifacts">← 历史记录</a> · <a href="/projects/{{ workflow.project_id }}/reading">已审核正文</a></p>
+<h1>历史内容 · {{ artifact.kind }}</h1>
+<p class="notice">{{ '当前步骤引用的版本' if active else '历史保留版本' }}，不代表已经作者批准。此页不会恢复、覆盖或重新生成正文。</p>
+<p>{{ artifact.created_at }}{% if artifact.ordinal and artifact.ordinal > 0 %} · 本批第 {{ artifact.ordinal }} 章{% endif %}</p>
+{% if artifact.text_content %}<div class="manuscript-body">{{ artifact.text_content }}</div>{% endif %}
+<details><summary>结构化内容与来源哈希</summary><pre class="artifact-content">{{ artifact.payload | tojson(indent=2) }}</pre><p class="artifact-content">{{ artifact.content_hash }}</p></details>
+{% endblock %}

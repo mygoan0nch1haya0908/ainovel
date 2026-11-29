@@ -261,7 +261,7 @@ def test_v2_failed_work_draft_is_escaped_separate_and_marks_partial_usage(
     ("workflow_status", "expected_state"),
     [
         ("AWAITING_CONTENT_APPROVAL", "已提升为候选正文，等待作者批准"),
-        ("COMPLETED", "已获作者批准"),
+        ("COMPLETED", "流程已结束，工作稿仅作历史留档"),
     ],
 )
 def test_promoted_work_draft_history_has_exact_nonfailure_state_without_duplicate_body(

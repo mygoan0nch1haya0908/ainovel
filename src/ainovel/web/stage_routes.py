@@ -293,7 +293,7 @@ def approve_roadmap(stage_id: str, roadmap_id: str, request: Request, approval_c
 
 
 @router.post("/stages/{stage_id}/batches")
-def start_stage_batch(stage_id: str, request: Request, requested_chapters: str = Form(""), author_confirm: str = Form(""), session: Session = Depends(get_session), _csrf: None = Depends(require_csrf)) -> object:
+def start_stage_batch(stage_id: str, request: Request, requested_chapters: str = Form(""), author_confirm: str = Form(""), automatic_maintenance: str = Form(""), session: Session = Depends(get_session), _csrf: None = Depends(require_csrf)) -> object:
     context = _stage_context(request, session, stage_id)
     if author_confirm != "yes":
         return _stage_page(request, session, stage_id, "请确认启动本批次（最多五章）", 422)
@@ -308,7 +308,7 @@ def start_stage_batch(stage_id: str, request: Request, requested_chapters: str =
     if not isinstance(budgets, WorkflowBudgets):
         return _stage_page(request, session, stage_id, "工作流预算配置无效", 422)
     try:
-        started = StageService(session).start_next_batch(stage_id, "author", approved.provider_name, approved.model_name, count, budgets=budgets)
+        started = StageService(session).start_next_batch(stage_id, "author", approved.provider_name, approved.model_name, count, budgets=budgets, automatic_maintenance=automatic_maintenance == 'yes', memory_first=True, creation_first=True)
     except (ValueError, PermissionError):
         return _stage_page(request, session, stage_id, "批次启动失败；请确认没有待审批批次、活动工作流或过期版本", 422)
     return RedirectResponse(f"/workflows/{started.workflow.id}", status_code=303)

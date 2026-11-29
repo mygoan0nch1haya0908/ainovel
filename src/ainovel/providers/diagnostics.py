@@ -29,9 +29,13 @@ class FailureReason(str, Enum):
     HOOK = 'hook_missing'
     REPEATED = 'repeated_blocks'
     ORDINAL = 'ordinal_gap'
+    CHARACTER_EVIDENCE = 'character_evidence_mismatch'
+    MEMORY_EVIDENCE = 'memory_evidence_mismatch'
 
 
 _DETAILS = {
+    FailureReason.MEMORY_EVIDENCE: '本章记忆变化的正文引文、人物归属或字段不一致；未采用这次结果，已保留实际用量。请在已完成章节审阅页核对并补齐变化事实，再继续创作。',
+    FailureReason.CHARACTER_EVIDENCE: '人物候选与当前正文来源或身份引用不一致；未保存该摘要及候选，已保留模型实际用量。',
     FailureReason.UNKNOWN: '未记录可识别的细分原因，不能据此判断具体故障。',
     FailureReason.HTTP: '模型接口返回非成功 HTTP 状态；请核对接口配置、账户状态和服务可用性。',
     FailureReason.PROVIDER_API: '模型供应商返回 API 错误；请检查服务商配置和控制台，不是小说 JSON 格式错误。',
@@ -89,6 +93,24 @@ def safe_failure_detail(error: ResponseFailure) -> str:
     # Revalidate at the persistence boundary, even if exception attributes were changed.
     reason = error.reason if type(error.reason) is FailureReason else FailureReason.UNKNOWN
     detail = f'[{reason.value}] {_DETAILS[reason]}'
+    if reason == FailureReason.MEMORY_EVIDENCE and getattr(error,'memory_issue',None):
+        from ainovel.agents.memory_evidence import issue_detail
+        detail += ' ' + issue_detail(error.memory_issue)
+    if reason == FailureReason.SCHEMA:
+        from ainovel.agents.contracts import PlotPointBatchPlanDraft, ChapterDraft
+        from ainovel.agents.schema_diagnostics import safe_schema_issues, SCHEMA_ERROR_LABELS
+        # Revalidate at persistence: never echo model values, arbitrary keys or messages.
+        from ainovel.agents.schema_diagnostics import diagnostic_schema
+        schema = diagnostic_schema(getattr(error, 'schema_name', None))
+        issues = safe_schema_issues(getattr(error, 'schema_issues', []), schema)
+        if issues:
+            detail += ' 字段详情（下标从0开始）：' + '；'.join(
+                ('.'.join(str(part) for part in issue['loc']) or '根对象')
+                + '：' + SCHEMA_ERROR_LABELS[issue['type']]
+                + (f"（预期 {issue['expected_type']}，实际 {issue['actual_type']}）"
+                   if 'expected_type' in issue and 'actual_type' in issue else '')
+                for issue in issues
+            )
     status = getattr(error, 'http_status', None)
     if reason == FailureReason.HTTP and type(status) is int and 100 <= status <= 599:
         detail += f' HTTP {status}。'

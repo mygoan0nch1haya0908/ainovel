@@ -98,6 +98,8 @@ def diagnose(before, state):
             category,subtype,layer,confidence='provider','provider_overloaded','remote_endpoint','high'
         elif error in {'model_content_json','response_empty','transport_json'}:
             category,subtype,layer,confidence='format','invalid_json','local_parser','high'
+        elif error=='response_truncated':
+            category,subtype,layer,confidence='output_limit','response_truncated','model_completion','high'
         elif error=='schema_mismatch':
             category,subtype,layer,confidence='json_schema',error,'local_validator','high'
         elif error=='provider_unavailable':
@@ -127,6 +129,7 @@ def diagnose(before, state):
     if category=='rate_limit': actions=['遵守 Retry-After；没有明确维度证据时，检查供应商限额说明，不直接认定余额不足。']+actions
     if category=='quota': actions=['核对当前供应商余额、试用或账户额度；不自动充值或改配额。']+actions
     if category=='timeout': actions=['核对超时阶段与耗时；用量未知不代表未计费，重试可能重复计费。']+actions
+    if category=='output_limit': actions=['当前输出不完整；调整单次输出容量或任务范围后再继续，不重复相同请求。']+actions
     if category in {'format','json_schema'}: actions=['检查返回格式、字段类型及输出是否截断；不要将其当成账户错误。']+actions
     usage=state.get('usage') if isinstance(state.get('usage'),dict) else {}
     d={'error_category':category,'error_subtype':subtype,'error_layer':layer,'confidence':confidence,
@@ -138,6 +141,9 @@ def diagnose(before, state):
        'rate_limits':{k:number(v) for k,v in limits.items() if k in RATE_HEADERS and number(v) is not None},
        'context_growth':bool(before.get('context_growth'))}
     d['metrics_truncated']=bool(state.get('metrics_truncated',before.get('metrics_truncated')))
+    d['finish_reason'] = state.get('finish_reason') if state.get('finish_reason') in {'stop','length','content_filter','tool_calls','incomplete','completed','max_output_tokens'} else None
+    d['visible_output_chars'] = number(state.get('visible_output_chars'))
+    d['reasoning_tokens'] = number(state.get('reasoning_tokens'))
     if d['metrics_truncated']: evidence.append('本地统计达到保留上限，窗口数据可能不完整。')
     from ainovel.providers.diagnostics import FailureReason
     known={r.value for r in FailureReason}|{'provider_timeout','provider_unavailable','provider_auth','provider_protocol','upstream_timeout','sdk_client_timeout','local_call_budget'}

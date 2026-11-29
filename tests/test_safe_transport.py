@@ -116,6 +116,18 @@ def test_response_wait_uses_remaining_request_deadline_not_connect_cap(api, monk
     assert sock.closed
 
 
+def test_response_wait_supports_900_seconds_and_closes_socket(api, monkeypatch):
+    import ainovel.providers.safe_transport as module
+    monkeypatch.setattr(module.time, 'monotonic', lambda: 100.0)
+    sock = ScriptedSocket(response())
+    result = api.SafeTransport(resolver=lambda *args: ['93.184.216.34'], connector=Connector(sock)).request_json(
+        normalize_endpoint('https://api.example/v1', 'remote'), 'POST', 'chat/completions',
+        api_key=SENTINEL, payload={}, timeout_seconds=900, max_response_bytes=1024)
+    assert result == {'data': []}
+    assert sock.timeouts[-1] == 900
+    assert sock.closed
+
+
 def test_response_wait_still_obeys_total_deadline(api, monkeypatch):
     import ainovel.providers.safe_transport as module
     clock = [100.0]

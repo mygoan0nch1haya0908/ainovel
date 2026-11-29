@@ -96,7 +96,8 @@ def provider_script() -> list[ModelResponse]:
             latency_ms=2,
         ),
         ModelResponse(
-            structured={"summary": "密信已交付，城门关闭。", "state_delta": {"gate": "closed"}},
+            structured={"changes": [{"module":"GLOBAL_STATE","subject":"城门","field":"status",
+                "value":"关闭","quote":hook,"active":True}]},
             text=None,
             provider_response_id="chapter-test-summary",
             input_tokens=500,
@@ -379,7 +380,7 @@ def test_actual_chapter_test_app_offers_distinct_stage_mode_and_roadmap_flow(
             assert workflow is not None
             assert workflow.generation_version == 2
             assert workflow.provider_name == "qwen"
-            assert workflow.writer_output_tokens == 12_000
+            assert workflow.writer_output_tokens == 32_000
             assert workflow.reviewer_output_tokens == 4_000
             assert len(mappings) == 5
 
@@ -444,7 +445,21 @@ def test_setup_to_candidate_flow_keeps_both_author_gates_and_readable_body(
     chapter_client: TestClient,
     chapter_test_app,
     bounded_provider: BoundedFakeProvider,
+    monkeypatch,
 ) -> None:
+    from datetime import timedelta
+    from ainovel.models import WorkflowStep
+    from ainovel.services.workflows import WorkflowService
+    original_generate = bounded_provider.generate
+    def check_live_lease(request):
+        if request.metadata['agent_role'] == 'chapter_writer':
+            with chapter_test_app.state.session_factory() as session:
+                service = WorkflowService(session)
+                step = session.get(WorkflowStep, request.metadata['step_id'])
+                assert (step.lease_expires_at - service.clock.now()).total_seconds() > 900
+                assert service.recover_expired_claims(step.workflow_id, service.clock.now() + timedelta(seconds=901)) == 0
+        return original_generate(request)
+    monkeypatch.setattr(bounded_provider, 'generate', check_live_lease)
     setup_page = chapter_client.get("/chapter-test")
     assert "单章写作测试" in setup_page.text
     assert "可能产生 API 费用" in setup_page.text
@@ -486,8 +501,8 @@ def test_setup_to_candidate_flow_keeps_both_author_gates_and_readable_body(
         assert workflow.requested_chapters == 1
         assert workflow.status == "PLANNING"
         assert workflow.planner_output_tokens == 16_000
-        assert workflow.writer_output_tokens == 12_000
-        assert workflow.summarizer_output_tokens == 4_000
+        assert workflow.writer_output_tokens == 32_000
+        assert workflow.summarizer_output_tokens == 16_000
         assert workflow.reviewer_output_tokens == 4_000
 
     confirmed = chapter_client.get(f"/chapter-test?project_id={project.id}")
@@ -534,10 +549,10 @@ def test_setup_to_candidate_flow_keeps_both_author_gates_and_readable_body(
     assert [request.max_output_tokens for request in bounded_provider.requests] == [
         12_000,  # configured 16k, capped by this fake provider's 12k capacity
         12_000,
-        4_000,
+        8_192,  # source-aware memory extraction, separate from the short digest
         4_000,
     ]
-    assert all(request.timeout_seconds == 180.0 for request in bounded_provider.requests)
+    assert [request.timeout_seconds for request in bounded_provider.requests] == [180.0, 900.0, 600.0, 180.0]
     assert all(
         request.max_input_tokens + request.max_output_tokens + 1_024 <= 32_000
         for request in bounded_provider.requests
@@ -852,7 +867,7 @@ def install_atomic_setup_fakes(
         def __init__(self, _session) -> None:
             pass
 
-        def start(self, *_args):
+        def start(self, *_args, **_kwargs):
             if workflow_error is not None:
                 raise workflow_error
             return SimpleNamespace(id="workflow-id")

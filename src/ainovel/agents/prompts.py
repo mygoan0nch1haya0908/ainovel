@@ -50,21 +50,21 @@ AGENT_SCHEMAS: Mapping[str, type[BaseModel]] = {
 AGENT_PARAMETERS: Mapping[str, dict[str, object]] = {
     "batch_planner": {"max_input_tokens": 16_000, "max_output_tokens": 4_000},
     "chapter_writer": {"max_input_tokens": 32_000, "max_output_tokens": 12_000},
-    "chapter_summarizer": {"max_input_tokens": 16_000, "max_output_tokens": 4_000},
+    "chapter_summarizer": {"max_input_tokens": 16_000, "max_output_tokens": 16_000},
     "batch_reviewer": {"max_input_tokens": 32_000, "max_output_tokens": 6_000},
 }
 
 
 V2_BUILTIN_PROMPTS: Mapping[str, str] = {
     "batch_planner": """你是新版批次规划代理。依据官方大纲和作者锁定约束，为每章输出有顺序的场景及字数预算。场景预算总和必须在 4500–6000，目标约 5200。不得输出正文、解释或 Schema 之外的字段。""",
-    "chapter_writer": """你是新版章节主笔代理。依据已批准场景计划写出完整候选章。若任务包含 repair，必须以其中的最新完整草稿为基础，在已批准场景内补足有效行动、冲突和因果，返回完整修订章；不得提前消耗后续事件或重复填充。只输出 WorkChapterDraft Schema 的 title 和 body。""",
+    "chapter_writer": """你是章节主笔代理。依据已批准场景计划写作或按 repair 修订，交付完整候选章。只输出 WorkChapterDraft Schema 的 title 和 body。""",
     "chapter_coverage_reviewer": """你是章节覆盖审阅代理。分别判断正文是否落实本章 goal 和 ending_hook，并为每个肯定判断提供正文中的原样、连续、精确摘录。每个目标均须输出 issues：未通过时列出具体未落实的问题，通过时为空列表。不得要求正文逐字复述计划标签；不得编造或改写证据。只输出 ChapterCoverage Schema。""",
     "chapter_summarizer": BUILTIN_PROMPTS["chapter_summarizer"],
     "batch_reviewer": BUILTIN_PROMPTS["batch_reviewer"],
 }
 
 
-PLOT_PLANNER_PROMPT = V2_BUILTIN_PROMPTS['batch_planner'] + "本批按 stage.slots 预留位置细化剧情点。每章 slot_id 必须对应 node_id，point_id 和 point_ordinal 必须原样绑定；只输出本批连续章节。结合已确认摘要与点内进度，为每章拟定不同的具体标题、局部目标、场景和章末钩子；不得每章重复整个剧情点目标或提前完成未来事件。"
+PLOT_PLANNER_PROMPT = V2_BUILTIN_PROMPTS['batch_planner'] + "本批按 stage.slots 预留位置细化剧情点，只输出本批连续章节。结合已确认摘要与点内进度，为每章拟定不同的标题、局部目标、场景和章末钩子；不得每章重复整个剧情点目标或提前完成未来事件。"
 
 
 V2_AGENT_SCHEMAS: Mapping[str, type[BaseModel]] = {
@@ -74,3 +74,30 @@ V2_AGENT_SCHEMAS: Mapping[str, type[BaseModel]] = {
     "chapter_summarizer": ChapterSummaryDelta,
     "batch_reviewer": BatchReview,
 }
+
+
+def workflow_prompt(body, schema, kind, payload):
+    """Render role rules against the frozen snapshot and actual request fields."""
+    if kind == 'CORRECTING' and payload.get('format') == 'correction_context_v2':
+        from ainovel.agents.correction_contracts import CompactCorrectionProposal
+        return (
+            '仅处理 issues 指出的姓名字段。只返回简短 JSON：corrections 每项仅含 target_id、new_value、evidence_ids；'
+            'unresolved_reasons 为简短未解决原因列表。只选择输入中同一目标的正文与已批准计划证据编号。'
+            'new_value 只更正姓名，原有括号身份说明必须原样保留。'
+            '不能由片段确认身份时说明需作者判断，不猜测。禁止输出完整正文、摘要、分析或复制来源元数据。'
+            '字符位置、版本和哈希由程序处理。16000 tokens 是安全上限，不是输出目标。',
+            CompactCorrectionProposal.model_json_schema(),
+        )
+    from ainovel.agents.correction_policy import correction_prompt
+    from ainovel.agents.plan_bindings import planning_prompt
+    from ainovel.agents.summary_policy import summary_prompt
+    from ainovel.agents.writing_requirements import writing_prompt
+
+    prompt = planning_prompt(body, schema)
+    prompt = writing_prompt(prompt, kind)
+    prompt = correction_prompt(prompt, kind)
+    prompt = summary_prompt(prompt, kind, schema=schema)
+    if kind == 'REVIEWING' and 'character_consistency' in payload:
+        prompt += ('\n须执行 character_consistency.required_checks，结合 prior_approved_facts 核对人物身份与时间线；'
+                   '不能跳过矛盾后判通过。证据不足按现有 evidence_queries 请求精确证据；仍无法判断时列出需作者处理的问题。')
+    return prompt, schema

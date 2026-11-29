@@ -143,6 +143,7 @@
   {% if can_start_batch %}
   <p>自动预留接下来的连续章节，单批最多五章，可跨剧情点。建立任务不会调用模型；之后由 AI 细化每章目标和场景，你确认计划后才写正文，正文仍需你批准。</p>
   <form action="/stages/{{ stage.id }}/batches" method="post" data-confirm="确认建立下一批工作流？此操作不会调用模型。">
+  <label><input type="checkbox" name="automatic_maintenance" value="yes" checked>摘要同步记录人物，启用有限自动纠错（每轮最多新增两次模型调用，正文仍由作者批准）。</label>
     {% if approved_profile %}<p>本批继承已批准版本：{{ approved_profile.base_url }} · {{ approved_profile.model_name }} · {{ approved_profile.version_id }}。更换接口需要新建并批准章节安排提案。</p>{% endif %}
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <p><label for="requested-chapters">本批最多章节数（1 至 5）</label><input id="requested-chapters" name="requested_chapters" type="number" min="1" max="5" value="5" required></p>

@@ -369,9 +369,11 @@ def _create_workflow_atomically(
             stage = "workflow_start"
             start_args = (project.id, values.get("provider_name", "qwen"), values["model_name"], 1, budgets)
             binding = {"model_profile_version_id": values["model_profile_version_id"]} if values.get("model_profile_version_id") else {}
+            binding['automatic_maintenance'] = values.get('automatic_maintenance') == 'yes'
+            binding['memory_first'] = True
             if values.get("repair_mode") == "yes":
                 workflow = WorkflowService(session).start(
-                    *start_args, generation_version=2, **binding
+                    *start_args, generation_version=2, creation_first=True, **binding
                 )
             else:
                 workflow = WorkflowService(session).start(*start_args, **binding)
@@ -540,6 +542,7 @@ def create_chapter_test(
     setup_mode: str = Form("single_chapter"),
     stage_architecture: str = Form(""),
     repair_mode: str = Form(""),
+    automatic_maintenance: str = Form(""),
     author_confirm: str = Form(""),
     submission_token: str = Form(""),
     session: Session = Depends(get_session),
@@ -561,6 +564,7 @@ def create_chapter_test(
         "setup_mode": setup_mode,
         "stage_architecture": stage_architecture,
         "repair_mode": repair_mode,
+        "automatic_maintenance": automatic_maintenance,
         "author_confirm": author_confirm,
     }
     selection_error = None

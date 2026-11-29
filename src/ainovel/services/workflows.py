@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 from ainovel.agents.contracts import PlotPointBatchPlanDraft
 from ainovel.agents.prompts import PLOT_PLANNER_PROMPT
+from ainovel.agents.summary_policy import SUMMARY_OUTPUT_TOKENS
 from ainovel.services.stage_planning import PLOT_FORMAT
 from sqlalchemy import func, select, update, or_
 from sqlalchemy.orm import Session
@@ -62,7 +63,7 @@ class WorkflowBudgets:
     writer_input: int = 32_000
     writer_output: int = 12_000
     summarizer_input: int = 16_000
-    summarizer_output: int = 4_000
+    summarizer_output: int = SUMMARY_OUTPUT_TOKENS
     reviewer_input: int = 32_000
     reviewer_output: int = 6_000
 
@@ -83,6 +84,7 @@ WORKFLOW_STATUSES = frozenset(
         "PAUSED_ATTEMPTS",
         "PAUSED_REVIEW",
         "PAUSED_STALE_VERSION",
+        "PAUSED_AUTHOR_CONFIRMATION",
         "COMPLETED",
         "REJECTED",
         "CANCELLED",
@@ -91,7 +93,7 @@ WORKFLOW_STATUSES = frozenset(
 )
 STEP_STATUSES = frozenset({"PENDING", "RUNNING", "COMPLETED", "PAUSED", "FAILED"})
 RESUMABLE_WORKFLOW_STATUSES = frozenset(
-    {"PAUSED_PROVIDER", "PAUSED_CONTEXT_OVERFLOW"}
+    {"PAUSED_PROVIDER", "PAUSED_CONTEXT_OVERFLOW", "PAUSED_AUTHOR_CONFIRMATION"}
 )
 
 MAX_STEP_ATTEMPTS = 2
@@ -121,6 +123,7 @@ _ALLOWED_WORKFLOW_TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     "GENERATING_CHAPTERS": frozenset(
         {
+            "PAUSED_AUTHOR_CONFIRMATION",
             "GENERATING_CHAPTERS",
             "REVIEWING_BATCH",
             "PAUSED_PROVIDER",
@@ -134,6 +137,7 @@ _ALLOWED_WORKFLOW_TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     "REVIEWING_BATCH": frozenset(
         {
+            "PAUSED_AUTHOR_CONFIRMATION",
             "REVIEWING_BATCH",
             "CREATING_CANDIDATE_BATCH",
             "PAUSED_PROVIDER",
@@ -165,7 +169,8 @@ _ALLOWED_WORKFLOW_TRANSITIONS: dict[str, frozenset[str]] = {
     "PAUSED_CONTEXT_OVERFLOW": frozenset(
         {"PLANNING", "GENERATING_CHAPTERS", "REVIEWING_BATCH", "CANCELLED", "FAILED"}
     ),
-    "PAUSED_ATTEMPTS": frozenset({"CANCELLED", "FAILED"}),
+    "PAUSED_ATTEMPTS": frozenset({"PLANNING", "CANCELLED", "FAILED"}),
+    "PAUSED_AUTHOR_CONFIRMATION": frozenset({"GENERATING_CHAPTERS", "REVIEWING_BATCH", "CANCELLED", "FAILED"}),
     "PAUSED_REVIEW": frozenset({"CANCELLED", "FAILED"}),
     "PAUSED_STALE_VERSION": frozenset({"CANCELLED", "FAILED"}),
     "COMPLETED": frozenset(),
@@ -175,6 +180,9 @@ _ALLOWED_WORKFLOW_TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 STEP_RESULT_KINDS = {
+    "AUTHOR_EDIT": "author_edit_proposal",
+    "EXTRACTING_CHARACTERS": "character_extraction",
+    "CORRECTING": "summary_correction_proposal",
     "PLANNING": "batch_plan",
     "WRITING": "chapter_draft",
     "SUMMARIZING": "chapter_summary_delta",
@@ -182,6 +190,9 @@ STEP_RESULT_KINDS = {
     "VALIDATING_CHAPTER": "chapter_coverage",
 }
 STEP_PROMPT_ROLES = {
+    "AUTHOR_EDIT": "author_editor",
+    "EXTRACTING_CHARACTERS": "character_extractor",
+    "CORRECTING": "summary_corrector",
     "PLANNING": "batch_planner",
     "WRITING": "chapter_writer",
     "SUMMARIZING": "chapter_summarizer",
@@ -286,6 +297,9 @@ class WorkflowService:
         budgets: WorkflowBudgets,
         *,
         generation_version: int = 1,
+        automatic_maintenance: bool = False,
+        memory_first: bool = False,
+        creation_first: bool = False,
         model_profile_version_id: str | None = None,
         _before_commit: Callable[[GenerationWorkflow], None] | None = None,
         _planning_format: str | None = None,
@@ -296,6 +310,10 @@ class WorkflowService:
         )
         if type(generation_version) is not int or generation_version not in {1, 2}:
             raise ValueError("generation version must be 1 or 2")
+        if type(automatic_maintenance) is not bool:
+            raise ValueError('automatic maintenance must be boolean')
+        if type(creation_first) is not bool or (creation_first and generation_version!=2):
+            raise ValueError('creation first requires version 2')
         if _planning_format not in {None, PLOT_FORMAT} or (_planning_format and generation_version != 2):
             raise ValueError('invalid planning format')
         try:
@@ -422,6 +440,9 @@ class WorkflowService:
                     {**V2_AGENT_SCHEMAS, 'batch_planner': PlotPointBatchPlanDraft} if _planning_format else V2_AGENT_SCHEMAS,
                     self._v2_prompt_parameters(budgets),
                 )
+            if automatic_maintenance:
+                from ainovel.services.writing_maintenance import install_maintenance
+                install_maintenance(self.session, workflow.id, 'author')
             self.session.add(
                 WorkflowStep(
                     id=str(uuid4()),
@@ -453,6 +474,12 @@ class WorkflowService:
             )
             if _before_commit is not None:
                 _before_commit(workflow)
+            if memory_first:
+                from ainovel.services.memory_first import MemoryFirstService
+                MemoryFirstService(self.session).install(workflow)
+            if creation_first:
+                from ainovel.services.creation_first import install
+                install(self.session,workflow.id)
             if _in_transaction:
                 self.session.flush()
             else:
@@ -471,6 +498,10 @@ class WorkflowService:
         expected_statuses: set[str] | frozenset[str],
         worker_id: str,
         lease_seconds: int = 300,
+        *, writer_lease_seconds: int | None = None,
+        coverage_lease_seconds: int | None = None,
+        summary_lease_seconds: int | None = None,
+        correction_lease_seconds: int = 720,
     ) -> WorkflowStep | None:
         statuses = frozenset(expected_statuses)
         if not statuses or not statuses <= WORKFLOW_STATUSES:
@@ -480,6 +511,15 @@ class WorkflowService:
             raise ValueError("worker id is required")
         if type(lease_seconds) is not int or lease_seconds <= 0:
             raise ValueError("lease seconds must be a positive integer")
+        if writer_lease_seconds is not None and (type(writer_lease_seconds) is not int or writer_lease_seconds <= 0):
+            raise ValueError('writer lease seconds must be a positive integer')
+        if coverage_lease_seconds is not None and (type(coverage_lease_seconds) is not int or coverage_lease_seconds <= 0):
+            raise ValueError('coverage lease seconds must be a positive integer')
+        if summary_lease_seconds is not None and (type(summary_lease_seconds) is not int or summary_lease_seconds <= 0):
+            raise ValueError('summary lease seconds must be a positive integer')
+        from ainovel.agents.correction_policy import CORRECTION_LEASE_SECONDS
+        if type(correction_lease_seconds) is not int or correction_lease_seconds < CORRECTION_LEASE_SECONDS:
+            raise ValueError('correction lease must be at least 720 seconds')
         now = self._aware_utc(self.clock.now())
         lease_expires_at = now + timedelta(seconds=lease_seconds)
 
@@ -507,6 +547,23 @@ class WorkflowService:
             else:
                 self.session.rollback()
             return None
+        from ainovel.services.partial_approval import active_segment, has_segments
+        segment = active_segment(self.session, workflow.id)
+        from ainovel.services.character_backfill import backfill_item
+        extraction = backfill_item(self.session,step.id) if step and step.kind=='EXTRACTING_CHARACTERS' else None
+        if segment and not extraction and (step is None or step.kind != 'AUTHOR_EDIT') and (step is None or step.id not in (
+                segment.artifact_manifest.get('review_step_id'), segment.artifact_manifest.get('candidate_step_id'),
+                segment.artifact_manifest.get('correction_step_id'))):
+            self.session.rollback()
+            return None
+        if (step is not None and step.kind == 'REVIEWING' and step.ordinal is None
+                and has_segments(self.session, workflow.id) and not segment):
+            workflow.status = 'PAUSED_AUTHOR_CONFIRMATION'
+            workflow.revision += 1
+            step.status = 'PAUSED'
+            step.revision += 1
+            self.session.commit()
+            return None
         if (
             step is None
             or step.status != "PENDING"
@@ -518,6 +575,14 @@ class WorkflowService:
             return None
 
         self._require_transition(workflow.status, workflow.status)
+        if step.kind == 'WRITING' and writer_lease_seconds is not None:
+            lease_expires_at = now + timedelta(seconds=writer_lease_seconds)
+        if step.kind == 'VALIDATING_CHAPTER' and coverage_lease_seconds is not None:
+            lease_expires_at = now + timedelta(seconds=coverage_lease_seconds)
+        if step.kind == 'SUMMARIZING' and summary_lease_seconds is not None:
+            lease_expires_at = now + timedelta(seconds=summary_lease_seconds)
+        if step.kind in {'CORRECTING','EXTRACTING_CHARACTERS','AUTHOR_EDIT'}:
+            lease_expires_at = now + timedelta(seconds=correction_lease_seconds)
         workflow_claim = self.session.execute(
             update(GenerationWorkflow)
             .where(
@@ -658,7 +723,7 @@ class WorkflowService:
         return len(recovered_ids)
 
     def record_attempt_start(
-        self, step_id: str, request_digest: str, *, claim_revision: int
+        self, step_id: str, request_digest: str, *, claim_revision: int, request=None, capabilities=None
     ) -> ModelAttempt:
         if (
             not isinstance(request_digest, str)
@@ -690,11 +755,15 @@ class WorkflowService:
             if workflow.generation_version == 2 and step.kind == "WRITING"
             else step.attempt_count
         )
-        if attempt_limit_count >= MAX_STEP_ATTEMPTS:
+        from ainovel.services.chapter_retry import has_retry_grant
+        if attempt_limit_count >= MAX_STEP_ATTEMPTS and not has_retry_grant(self.session, step, step.attempt_count + 1):
             self._pause_attempt_exhaustion(workflow, step)
             raise ValueError("maximum step attempts reached")
         if workflow.generation_version == 2:
-            input_budget, output_budget = self._step_token_budget(workflow, step)
+            input_budget, output_budget = self._step_token_budget(workflow, step, capabilities=capabilities)
+            if request is not None and (request.max_input_tokens > input_budget or request.max_output_tokens > output_budget):
+                self._pause_workflow_budget_exhaustion(workflow, step)
+                raise ValueError('request exceeds reserved step budget')
             if (
                 workflow.model_call_limit is None
                 or workflow.total_input_token_limit is None
@@ -760,6 +829,15 @@ class WorkflowService:
             request_digest=normalized_digest,
         )
         self.session.add(attempt)
+        if request is not None:
+            from ainovel.context.budget import ConservativeEstimator
+            self.session.add(AuditEvent(id=str(uuid4()), project_id=workflow.project_id,
+                entity_type='model_attempt', entity_id=attempt.id, action='model_output_capacity', actor='system',
+                details={'limit':request.max_output_tokens,
+                         'ceiling':self._configured_step_token_budget(workflow, step)[1],
+                         'input_capacity':request.max_input_tokens,
+                         'estimated_input_tokens':ConservativeEstimator().estimate(json.dumps(asdict(request),ensure_ascii=False)),
+                         'truncated':False}))
         try:
             self.session.commit()
         except Exception:
@@ -768,7 +846,7 @@ class WorkflowService:
         return attempt
 
     def preflight_model_budget(
-        self, step_id: str, worker_id: str, *, claim_revision: int
+        self, step_id: str, worker_id: str, *, claim_revision: int, capabilities=None
     ) -> bool:
         self.session.expire_all()
         step = self.session.get(WorkflowStep, step_id)
@@ -789,7 +867,7 @@ class WorkflowService:
         if workflow.generation_version != 2:
             self.session.rollback()
             return True
-        input_budget, output_budget = self._step_token_budget(workflow, step)
+        input_budget, output_budget = self._step_token_budget(workflow, step, capabilities=capabilities)
         available = (
             workflow.model_call_limit is not None
             and workflow.total_input_token_limit is not None
@@ -1068,6 +1146,10 @@ class WorkflowService:
             or workflow.current_position != step.position
         ):
             self.session.rollback()
+            if step is not None and step.kind == 'EXTRACTING_CHARACTERS':
+                from ainovel.services.character_backfill import CharacterBackfillService
+                if CharacterBackfillService(self.session).reject_unowned_response(attempt_id,response):
+                    raise StaleOutlineCompletion('project ownership changed during character extraction')
             raise ValueError("attempt completion conflict")
         if not finalize_step and not (
             step.kind == "REVIEWING"
@@ -1092,7 +1174,7 @@ class WorkflowService:
             > workflow.total_output_token_limit
         )
         try:
-            artifact_values = self._artifact_values(workflow, step, artifact)
+            artifact_values = self._artifact_values(workflow, step, artifact, apply_local_edits=not over_budget)
             effective_finalize = finalize_step
             if not finalize_step and step.kind == "REVIEWING":
                 evidence_requested = (
@@ -1112,6 +1194,16 @@ class WorkflowService:
                 target_status, target_position, target_step_status, make_active = (
                     "PAUSED_ATTEMPTS", step.position, "PAUSED", False
                 )
+            from ainovel.services.chapter_retry import has_retry_grant, continuation_requested
+            stop_after_retry = (
+                not over_budget and target_status != 'PAUSED_REVIEW' and step.kind != 'PLANNING'
+                and has_retry_grant(self.session, step, attempt.attempt_number, include_correction=False)
+                and not continuation_requested(self.session, workflow.id)
+            )
+            if stop_after_retry:
+                target_status = 'PAUSED_AUTHOR_CONFIRMATION'
+                if target_position == step.position:
+                    target_step_status = 'PAUSED'
             self._require_transition(workflow.status, target_status)
         except Exception:
             self.session.rollback()
@@ -1130,8 +1222,22 @@ class WorkflowService:
         if artifact_row is not None:
             self.session.add(artifact_row)
         try:
+            if artifact_row is not None and step.kind == 'PLANNING' and planning_schema_for_workflow(self.session, workflow.id) is PlotPointBatchPlanDraft:
+                from ainovel.agents.plan_bindings import restored_fields
+                fields = restored_fields(response.structured, artifact_values.payload)
+                if fields:
+                    self._add_audit(workflow.project_id, workflow.id, 'plan_bindings_adapted', 'system',
+                                    {'attempt_id': attempt.id, 'artifact_id': artifact_row.id,
+                                     'source': 'reserved_stage_slots', 'fields': fields})
             self.session.flush()
             promoted_artifact = None
+            if stop_after_retry and target_position != step.position:
+                held = self.session.execute(update(WorkflowStep).where(
+                    WorkflowStep.workflow_id == workflow.id, WorkflowStep.position == target_position,
+                    WorkflowStep.status == 'PENDING', WorkflowStep.lease_owner.is_(None)).values(
+                        status='PAUSED', revision=WorkflowStep.revision+1))
+                if held.rowcount != 1:
+                    raise ValueError('next step changed during manual retry completion')
             if artifact_row is not None and workflow.generation_version == 2 and step.kind == "WRITING":
                 persist_work_draft(
                     self.session, workflow, step, attempt, artifact_row
@@ -1239,6 +1345,23 @@ class WorkflowService:
                 or attempt_claim.rowcount != 1
             ):
                 raise _AttemptCompletionConflict
+            if artifact_row is not None and step.kind=='SUMMARIZING' and 'character_observations' in artifact_row.payload:
+                self.session.expire_all()
+                from ainovel.services.character_memory import CharacterMemoryService, CharacterEvidenceError
+                try:
+                    CharacterMemoryService(self.session).register(artifact_row.id)
+                except ValueError as error:
+                    raise CharacterEvidenceError('character observation evidence rejected') from error
+            if artifact_row is not None and step.kind=='EXTRACTING_CHARACTERS':
+                self.session.expire_all()
+                from ainovel.services.character_backfill import CharacterBackfillService
+                from ainovel.services.character_memory import CharacterEvidenceError
+                try:
+                    backfill=CharacterBackfillService(self.session)
+                    backfill.register(step.id,artifact_row.id)
+                    backfill.complete_in_transaction(step.id,artifact_row.id)
+                except ValueError as error:
+                    raise CharacterEvidenceError('character extraction evidence rejected') from error
             self.session.commit()
             return artifact_row
         except _AttemptCompletionConflict:
@@ -1429,7 +1552,26 @@ class WorkflowService:
             if workflow.generation_version == 2 and step.kind == "WRITING"
             else step.attempt_count
         )
-        if retryable and protocol_failure_count < MAX_STEP_ATTEMPTS:
+        from ainovel.services.memory_first import policy as memory_policy
+        if isinstance(error, ResponseFailure) and error.reason == FailureReason.TRUNCATED:
+            retryable = False
+        capacity_event = self.session.scalar(select(AuditEvent).where(
+            AuditEvent.entity_id == attempt.id, AuditEvent.action == 'model_output_capacity'))
+        if capacity_event is not None:
+            capacity_event.details = {**capacity_event.details,
+                'truncated':isinstance(error, ResponseFailure) and error.reason == FailureReason.TRUNCATED,
+                'failure_reason':error.reason.value if isinstance(error, ResponseFailure) else code}
+        if step.kind == 'SUMMARIZING' and memory_policy(self.session,workflow.id):
+            retryable = False  # A failed extraction needs author action, never identical automatic retries.
+        from ainovel.services.chapter_retry import has_retry_grant, continuation_requested
+        manual_retry = has_retry_grant(self.session, step, attempt.attempt_number)
+        if manual_retry:
+            target_status = 'PAUSED_ATTEMPTS'
+            target_step_status = 'PAUSED'
+        elif continuation_requested(self.session, workflow.id):
+            target_status = 'PAUSED_PROVIDER'
+            target_step_status = 'PAUSED'
+        elif retryable and protocol_failure_count < MAX_STEP_ATTEMPTS:
             target_status = workflow.status
             target_step_status = "PENDING"
         elif retryable:
@@ -1509,6 +1651,12 @@ class WorkflowService:
                 or attempt_claim.rowcount != 1
             ):
                 raise ValueError("attempt failure conflict")
+            if (isinstance(error,ResponseFailure) and error.reason==FailureReason.MEMORY_EVIDENCE
+                    and step.kind=='SUMMARIZING' and response is not None
+                    and memory_policy(self.session,workflow.id)):
+                from ainovel.services.memory_first import MemoryFirstService
+                MemoryFirstService(self.session).save_recovery(step,attempt.id,response.structured,
+                    getattr(error,'memory_issue',None))
             self._add_audit(workflow.project_id,workflow.id,'llm_call_failed','system',diagnostic_details)
             self.session.commit()
             return workflow
@@ -1732,6 +1880,8 @@ class WorkflowService:
             raise
         target_status = self._workflow_status_for_step(step.kind)
         self._require_transition(workflow.status, target_status)
+        from ainovel.services.chapter_retry import has_retry_grant
+        unused_retry = has_retry_grant(self.session, step, step.attempt_count + 1)
         try:
             resumable_project = (
                 select(NovelProject.id)
@@ -1766,12 +1916,12 @@ class WorkflowService:
                     WorkflowStep.status == "PAUSED",
                     WorkflowStep.revision == step.revision,
                     WorkflowStep.attempt_count == step.attempt_count,
-                    (
+                    or_(unused_retry, (
                         WorkflowStep.protocol_failure_count < MAX_STEP_ATTEMPTS
                         if workflow.generation_version == 2
                         and step.kind == "WRITING"
                         else WorkflowStep.attempt_count < MAX_STEP_ATTEMPTS
-                    ),
+                    )),
                     WorkflowStep.active_artifact_id.is_(None),
                     WorkflowStep.lease_owner.is_(None),
                     WorkflowStep.lease_expires_at.is_(None),
@@ -1799,8 +1949,16 @@ class WorkflowService:
             raise
 
     def _resumable_step(self, workflow: GenerationWorkflow) -> WorkflowStep:
-        if workflow.status not in RESUMABLE_WORKFLOW_STATUSES:
-            raise ValueError("workflow status is not resumable")
+        from ainovel.services.creation_first import open_blockers
+        if open_blockers(self.session, workflow.id):
+            raise ValueError('请先在作者介入中心处理下一段依赖的剧情决定')
+        from ainovel.services.chapter_retry import has_retry_grant
+        from ainovel.services.partial_approval import active_segment
+        segment = active_segment(self.session, workflow.id)
+        if segment:
+            review_step = self.session.get(WorkflowStep, segment.artifact_manifest.get('review_step_id')) if segment.artifact_manifest.get('review_step_id') else None
+            if review_step is None or review_step.position != workflow.current_position:
+                raise ValueError('an approval segment is pending; finish or cancel its review first')
         project = self.session.get(NovelProject, workflow.project_id)
         step = self.session.scalar(
             select(WorkflowStep).where(
@@ -1808,6 +1966,10 @@ class WorkflowService:
                 WorkflowStep.position == workflow.current_position,
             )
         )
+        if workflow.status not in RESUMABLE_WORKFLOW_STATUSES and not (
+                workflow.status == 'PAUSED_ATTEMPTS' and step and step.kind == 'PLANNING'
+                and has_retry_grant(self.session, step, step.attempt_count+1)):
+            raise ValueError('workflow status is not resumable')
         if (
             project is None
             or project.active_workflow_id != workflow.id
@@ -1817,11 +1979,11 @@ class WorkflowService:
             or step.lease_owner is not None
             or step.lease_expires_at is not None
             or step.active_artifact_id is not None
-            or (
+            or (not has_retry_grant(self.session, step, step.attempt_count + 1) and (
                 step.protocol_failure_count >= MAX_STEP_ATTEMPTS
                 if workflow.generation_version == 2 and step.kind == "WRITING"
                 else step.attempt_count >= MAX_STEP_ATTEMPTS
-            )
+            ))
         ):
             raise ValueError("workflow cannot be resumed")
         return step
@@ -1829,15 +1991,16 @@ class WorkflowService:
     def reconcile_batch_decision(self, workflow_id: str) -> GenerationWorkflow:
         self.session.expire_all()
         workflow = self._get_workflow(workflow_id)
+        from ainovel.services.partial_approval import has_segments, legacy_batch
+        # Segment approval commits the workflow state in the same transaction.
+        # Historical approved batches must never be mistaken for the current one.
+        if workflow.candidate_batch_id is None and has_segments(self.session, workflow.id):
+            return workflow
         batch = None
         if workflow.candidate_batch_id is not None:
             batch = self.session.get(WritingBatch, workflow.candidate_batch_id)
         if batch is None:
-            batch = self.session.scalar(
-                select(WritingBatch).where(
-                    WritingBatch.source_workflow_id == workflow.id
-                )
-            )
+            batch = legacy_batch(self.session, workflow.id)
         if batch is None:
             self.session.rollback()
             return workflow
@@ -2009,16 +2172,19 @@ class WorkflowService:
                 )
             ) is not None
 
-    @staticmethod
-    def _cancel_predicates(workflow: GenerationWorkflow) -> tuple:
+    def _cancel_predicates(self, workflow: GenerationWorkflow) -> tuple:
+        from ainovel.services.partial_approval import has_segments, active_segment
+        batches = select(WritingBatch.id).where(WritingBatch.source_workflow_id == workflow.id)
+        if has_segments(self.session, workflow.id):
+            if active_segment(self.session, workflow.id):
+                return (False,)
+            batches = batches.where(WritingBatch.status.in_(('draft','ready_for_review')))
         return (
             GenerationWorkflow.status.in_(
                 [status for status in WORKFLOW_STATUSES if status.startswith("PAUSED_")]
             ),
             GenerationWorkflow.candidate_batch_id.is_(None),
-            ~select(WritingBatch.id).where(
-                WritingBatch.source_workflow_id == workflow.id,
-            ).exists(),
+            ~batches.exists(),
             select(NovelProject.id).where(
                 NovelProject.id == workflow.project_id,
                 NovelProject.active_workflow_id == workflow.id,
@@ -2050,6 +2216,10 @@ class WorkflowService:
             )
             if released.rowcount != 1:
                 raise ValueError("cancel owner conflict")
+            from ainovel.services.character_memory import CharacterMemoryService
+            body_ids=list(self.session.scalars(select(WorkflowArtifact.id).where(
+                WorkflowArtifact.workflow_id==workflow.id,WorkflowArtifact.kind=='chapter_draft')))
+            CharacterMemoryService(self.session).invalidate(body_ids,actor.strip())
             self._add_audit(workflow.project_id, workflow.id, "workflow_cancelled", actor.strip(), {})
             self.session.commit()
             return workflow
@@ -2057,8 +2227,9 @@ class WorkflowService:
             self.session.rollback()
             raise
 
-    @staticmethod
-    def _stage_current_predicate(workflow_id):
+    def _stage_current_predicate(self, workflow_id):
+        from ainovel.services.partial_approval import approved_through
+        submitted = approved_through(self.session, workflow_id)
         mapped = select(StageWorkflow.workflow_id).where(StageWorkflow.workflow_id == workflow_id).exists()
         valid = (select(StageWorkflow.workflow_id)
                  .join(StoryStage, StoryStage.id == StageWorkflow.stage_id)
@@ -2066,7 +2237,7 @@ class WorkflowService:
                  .join(NovelProject, NovelProject.id == StoryStage.project_id)
                  .where(StageWorkflow.workflow_id == workflow_id,
                         StoryStage.approved_roadmap_id == StageWorkflow.roadmap_id,
-                        StoryStage.confirmed_chapters == StageWorkflow.confirmed_start,
+                        StoryStage.confirmed_chapters == StageWorkflow.confirmed_start + submitted,
                         StageRoadmapVersion.status == "APPROVED",
                         NovelProject.current_constitution_version_id == StageRoadmapVersion.constitution_version_id)
                  .exists())
@@ -2300,16 +2471,58 @@ class WorkflowService:
             raise ValueError("workflow budget pause conflict")
         self.session.commit()
 
-    @staticmethod
     def _step_token_budget(
-        workflow: GenerationWorkflow, step: WorkflowStep
+        self, workflow: GenerationWorkflow, step: WorkflowStep, *, capabilities=None
     ) -> tuple[int, int]:
+        from ainovel.services.output_capacity import step_output
+        input_limit, ceiling = self._configured_step_token_budget(workflow, step)
+        if capabilities is None and workflow.model_profile_version_id:
+            from types import SimpleNamespace
+            from ainovel.models import ModelProfileVersion
+            profile = self.session.get(ModelProfileVersion, workflow.model_profile_version_id)
+            if profile is not None and profile.model_name == workflow.model_name:
+                capabilities = SimpleNamespace(context_window=profile.context_limit,max_output_tokens=profile.output_limit)
+        if capabilities is None and workflow.provider_name == 'fake':
+            from ainovel.providers.fake import FakeProvider
+            capabilities = FakeProvider([]).capabilities(workflow.model_name)
+        output = step_output(self.session, workflow, step, ceiling,
+            model_limit=capabilities.max_output_tokens if capabilities else None, strict=False)
+        if capabilities is not None:
+            from ainovel.context.budget import effective_input_capacity
+            try:
+                input_limit = effective_input_capacity(input_limit, capabilities.context_window, output)
+            except ValueError:
+                pass  # Request builder reports the specific context-capacity failure.
+        return input_limit, output
+
+    def _configured_step_token_budget(
+        self, workflow: GenerationWorkflow, step: WorkflowStep
+    ) -> tuple[int, int]:
+        if step.kind == 'AUTHOR_EDIT':
+            return workflow.writer_input_tokens, min(workflow.writer_output_tokens, 16000)
+        if step.kind in {'VALIDATING_CHAPTER','EXTRACTING_CHARACTERS','CORRECTING'}:
+            from ainovel.models.prompt import WorkflowPromptSnapshot
+            snapshot = self.session.scalar(select(WorkflowPromptSnapshot).where(
+                WorkflowPromptSnapshot.workflow_id == workflow.id,
+                WorkflowPromptSnapshot.role == {'VALIDATING_CHAPTER':'chapter_coverage_reviewer',
+                    'EXTRACTING_CHARACTERS':'character_extractor','CORRECTING':'summary_corrector'}[step.kind]))
+            if snapshot is not None:
+                values = tuple(snapshot.parameters.get(k) for k in ('max_input_tokens', 'max_output_tokens'))
+                if step.kind == 'CORRECTING' and not snapshot.parameters.get('output_capacity_v1'):
+                    from ainovel.agents.correction_policy import CORRECTION_OUTPUT_TOKENS
+                    values = values[0], CORRECTION_OUTPUT_TOKENS
+                if any(type(v) is not int or v <= 0 for v in values):
+                    raise ValueError('invalid chapter coverage token budget')
+                return values
         if step.kind == "PLANNING":
             return workflow.planner_input_tokens, workflow.planner_output_tokens
         if step.kind == "WRITING":
             return workflow.writer_input_tokens, workflow.writer_output_tokens
-        if step.kind == "SUMMARIZING":
+        if step.kind in {"SUMMARIZING", "EXTRACTING_CHARACTERS"}:
             return workflow.summarizer_input_tokens, workflow.summarizer_output_tokens
+        if step.kind == "CORRECTING":
+            from ainovel.agents.correction_policy import CORRECTION_OUTPUT_TOKENS
+            return workflow.reviewer_input_tokens, CORRECTION_OUTPUT_TOKENS
         if step.kind in {"VALIDATING_CHAPTER", "REVIEWING"}:
             return workflow.reviewer_input_tokens, workflow.reviewer_output_tokens
         raise ValueError("workflow step has no model token budget")
@@ -2323,6 +2536,12 @@ class WorkflowService:
     ) -> tuple[str, int, str, bool]:
         if not finalize_step:
             return workflow.status, step.position, "PENDING", False
+        if step.kind in {'CORRECTING','EXTRACTING_CHARACTERS','AUTHOR_EDIT'}:
+            return 'PAUSED_AUTHOR_CONFIRMATION',step.position,'COMPLETED',True
+        from ainovel.services.author_edits import recheck_transition
+        author_transition = recheck_transition(self.session, workflow, step)
+        if author_transition is not None:
+            return author_transition
         if step.kind == "REVIEWING" and (
             artifact.payload.get("passed") is not True
             or bool(artifact.payload.get("evidence_queries"))
@@ -2369,6 +2588,7 @@ class WorkflowService:
         workflow: GenerationWorkflow,
         step: WorkflowStep,
         artifact: BaseModel | Mapping[str, object],
+        *, apply_local_edits: bool = True,
     ) -> _ArtifactValues:
         expected_kind = STEP_RESULT_KINDS.get(step.kind)
         if workflow.generation_version == 2 and step.kind == "WRITING":
@@ -2411,7 +2631,35 @@ class WorkflowService:
                 if workflow.generation_version == 2
                 else AGENT_SCHEMAS
             )
-            schema = planning_schema_for_workflow(self.session, workflow.id) if step.kind == 'PLANNING' else schemas[STEP_PROMPT_ROLES[step.kind]]
+            if step.kind=='AUTHOR_EDIT':
+                from ainovel.services.author_edits import AuthorEditService, proposal_schema
+                schema=proposal_schema(self.session,step.id)
+                AuthorEditService(self.session).validate(step.id, payload)
+            elif step.kind=='CORRECTING':
+                from ainovel.agents.correction_contracts import CorrectionProposal
+                schema=CorrectionProposal
+            elif step.kind=='EXTRACTING_CHARACTERS':
+                from ainovel.agents.correction_contracts import CharacterExtraction
+                schema=CharacterExtraction
+            else:
+                schema = planning_schema_for_workflow(self.session, workflow.id) if step.kind == 'PLANNING' else schemas[STEP_PROMPT_ROLES[step.kind]]
+            from ainovel.services.creation_first import enabled, prepare_review
+            if enabled(self.session, workflow.id):
+                from ainovel.agents.creation_first import CreativeDraft, LightReview
+                if step.kind == 'WRITING':
+                    schema = CreativeDraft
+                elif step.kind == 'VALIDATING_CHAPTER':
+                    schema = LightReview
+                    if apply_local_edits:
+                        payload = prepare_review(self.session, workflow, step, payload)
+            if step.kind=='SUMMARIZING':
+                from ainovel.services.character_memory import character_snapshot
+                if character_snapshot(self.session,workflow.id):
+                    from ainovel.agents.correction_contracts import ChapterSummaryWithCharacters
+                    schema=ChapterSummaryWithCharacters
+                from ainovel.agents.memory_first import StoredMemory, is_memory_patch
+                if is_memory_patch(payload.get('state_delta')):
+                    schema=StoredMemory
             payload = schema.model_validate(
                 payload
             ).model_dump(mode="json", exclude_unset=step.kind == "VALIDATING_CHAPTER")
@@ -2475,6 +2723,13 @@ class WorkflowService:
 
     @staticmethod
     def _provider_failure(error: ProviderError) -> tuple[str, str, bool]:
+        from ainovel.services.output_capacity import OutputCapacityBlocked, BLOCKED_MESSAGE
+        if isinstance(error, OutputCapacityBlocked):
+            return 'output_capacity_exhausted', BLOCKED_MESSAGE, False
+        if isinstance(error, ProviderTimeout) and error.source in {'client', 'upstream'}:
+            from ainovel.providers.diagnostics import failure_code_detail
+            code = safe_failure_code(error)
+            return code, failure_code_detail(code), False
         if isinstance(error, ResponseFailure):
             if error.reason in {FailureReason.QUOTA, FailureReason.PROVIDER_API, FailureReason.RATE_LIMIT, FailureReason.TEMPORARY, FailureReason.HTTP}:
                 retryable = error.reason in {FailureReason.RATE_LIMIT, FailureReason.TEMPORARY}
@@ -2501,7 +2756,7 @@ class WorkflowService:
             return "PLANNING"
         if kind in {"WRITING", "VALIDATING_CHAPTER", "SUMMARIZING"}:
             return "GENERATING_CHAPTERS"
-        if kind == "REVIEWING":
+        if kind in {"REVIEWING", "CORRECTING", "EXTRACTING_CHARACTERS", "AUTHOR_EDIT"}:
             return "REVIEWING_BATCH"
         if kind == "CREATING_CANDIDATE_BATCH":
             return "CREATING_CANDIDATE_BATCH"

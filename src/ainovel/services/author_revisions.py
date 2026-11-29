@@ -210,9 +210,11 @@ class AuthorRevisionService:
             from ainovel.services.stage_planning import PLOT_FORMAT
             mapping = self.session.get(StageWorkflow, source.id)
             roadmap = self.session.get(StageRoadmapVersion, mapping.roadmap_id) if mapping else None
+            from ainovel.services.writing_maintenance import maintenance_enabled
             child = workflows._start_in_transaction(row.project_id, source.provider_name,
                 source.model_name, source.requested_chapters, budgets,
                 generation_version=source.generation_version,
+                  automatic_maintenance=maintenance_enabled(self.session, source.id),
                 model_profile_version_id=source.model_profile_version_id,
                 _planning_format=PLOT_FORMAT if roadmap and roadmap.payload.get('format') == PLOT_FORMAT else None)
             from ainovel.models import WorkflowPromptSnapshot, PromptVersion

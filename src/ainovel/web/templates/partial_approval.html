@@ -1,0 +1,108 @@
+{% extends 'base.html' %}
+{% from 'components/state_changes.html' import state_changes %}
+{% block title %}已完成章节审阅 · AI 小说工作台{% endblock %}
+{% block content %}
+{% with workspace_tab='review' %}{% include 'components/batch_workspace_nav.html' %}{% endwith %}
+<p><a href="#review-feedback">提出审阅意见 / 局部修改</a> · <a href="/projects/{{ workflow.project_id }}/content-management">意见管理与正文清理</a></p>
+{% if eligibility.blockers %}<ul>{% for reason in eligibility.blockers %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+<details><summary>一致性与人物问题</summary><p><a href="/workflows/{{ workflow.id }}/author-decisions">处理未决剧情与自动调整</a> · <a href="/workflows/{{ workflow.id }}/automatic-correction">处理检查错误与人物候选</a></p></details>
+<header><h1>先审阅已完成章节</h1>
+<p>已正式保存 {{ eligibility.approved_through }} / {{ workflow.requested_chapters }} 章。原计划保持不变；未批准内容仍是候选稿。</p>
+{% if memory_first_settings and not memory_first_settings.get('digest_enabled', true) %}
+<p class="muted">本批仅保存结构化记忆。<a href="/workflows/{{ workflow.id }}#memory-first">查看章节提要设置</a></p>
+{% endif %}</header>
+{% if pending_edit %}<p role="status">审阅意见已提交。 <a class="button" href="/workflows/{{ workflow.id }}/author-edit">查看修改结果</a></p>
+{% elif latest_edit and latest_edit.payload.status == 'APPLIED' %}<p role="status">局部修改已采用，需要重新检查后才能审阅保存。</p><a class="button" href="/workflows/{{ workflow.id }}/author-edit">继续检查修改后的正文</a>
+{% elif not segment and workflow.status == 'AWAITING_CONTENT_APPROVAL' and workflow.candidate_batch_id %}
+<p><a class="button" href="/batches/{{ workflow.candidate_batch_id }}">审阅并批准本批正文</a></p>
+{% elif correction_pending or workflow.status == 'PAUSED_REVIEW' %}
+<p>本批检查有待处理的问题。<a class="button" href="/workflows/{{ workflow.id }}/automatic-correction">查看一致性检查结果</a></p>
+{% elif memory_recovery_ordinal is not none %}
+<p>第 {{ memory_recovery_ordinal }} 章已有待整理的记忆结果。<a class="button" href="/workflows/{{ workflow.id }}/memory-recovery/{{ memory_recovery_ordinal }}">整理已有结果，继续原计划</a></p>
+{% elif can_continue_after_approval and not preview %}
+<section class="panel"><h2>已保存正文，继续本批创作</h2>
+{% include 'components/continue_after_approval.html' %}</section>
+{% elif not segment and workflow.status in ['GENERATING_CHAPTERS','REVIEWING_BATCH'] %}
+<p><a class="button" href="/workflows/{{ workflow.id }}#workflow-next-step">继续未完成章节与本批审阅</a></p>
+{% elif can_resume and not segment and not can_continue_generation and not preview %}
+<form action="/workflows/{{ workflow.id }}/resume" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<button>恢复未完成步骤，继续原计划（不调用模型）</button></form>
+{% elif can_continue_generation and not segment and not preview %}
+<section class="panel"><h2>已保存正文，继续本批创作</h2>
+<p>保留原计划与已完成正文，从未完成步骤继续检查与写作。失败时停止，不清空历史用量或无限重试。</p>
+<form action="/workflows/{{ workflow.id }}/continue-generation" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label><input type="checkbox" name="provider_consent" value="yes" required>我已核对用量并确认旧请求停止，授权继续未完成步骤及后续正文写作，可能收费。</label>
+<button>继续未完成章节写作</button></form></section>
+{% endif %}
+{% if preview %}
+<section class="panel"><h2>确认人工摘要</h2><p>请核对摘要与正文一致。此操作不修改正文，不补造模型记录。</p>
+<form action="/workflows/{{ workflow.id }}/partial-review/summaries/{{ preview.ordinal }}" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="confirm" value="yes">
+{% for name in ['expected_revision','body_hash','confirm_no_changes'] %}<input type="hidden" name="{{ name }}" value="{{ preview[name] }}">{% endfor %}
+<label>摘要<textarea name="summary" readonly>{{ preview.summary }}</textarea></label>
+<label>状态变化<textarea name="state_delta" readonly>{{ preview.state_delta }}</textarea></label>
+<button>确认保存摘要</button><a href="/workflows/{{ workflow.id }}/partial-review">返回修改</a></form></section>
+{% endif %}
+{% for chapter in chapters %}
+<section class="panel"><h2>第 {{ chapter.ordinal }} 章 · {{ chapter.body.payload.title }}</h2>
+<p>{{ chapter.body.visible_char_count }} 字{% if not chapter.summary %} · 章节记忆尚未完成，暂不能批准保存{% endif %}</p>
+<details><summary>阅读正文（不修改）</summary><article style="white-space:pre-wrap;overflow-wrap:anywhere;max-width:900px;line-height:1.8">{{ chapter.body.payload.body }}</article></details>
+{% if chapter.summary %}{% if chapter.summary.payload.summary %}<details><summary>查看章节提要</summary><p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ chapter.summary.payload.summary }}</p></details>{% endif %}
+{% if chapter.recovery_report %}<p><a href="/workflows/{{ workflow.id }}/memory-recovery/{{ chapter.ordinal }}">查看自动整理结果{% if chapter.recovery_report.pending %} · {{ chapter.recovery_report.pending|length }} 条待核实{% endif %}</a></p>{% endif %}
+{{ state_changes(chapter.summary.payload.state_delta) }}
+{% elif not segment %}
+{% if creation_first_enabled and chapter.memory_recovery %}
+<p><a class="button" href="/workflows/{{ workflow.id }}/memory-recovery/{{ chapter.ordinal }}">自动整理已有结果，继续创作</a>（不调用模型）</p>
+{% else %}
+<form action="/workflows/{{ workflow.id }}/partial-review/summaries/{{ chapter.ordinal }}/retry" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label><input type="checkbox" name="provider_consent" value="yes" required>我已核对用量并确认旧请求停止，授权只重试本章摘要一次（可能收费）。</label>
+<button class="secondary">只重试摘要，不重写正文</button></form>
+{% endif %}
+{% if memory_first_settings %}
+{% if chapter.memory_recovery %}<p role="status">已保留待核对的记忆提取结果。{{ chapter.memory_recovery.detail }}</p><p><a class="button" href="/workflows/{{ workflow.id }}/memory-recovery/{{ chapter.ordinal }}">逐条修复人物姓名与引文，保存后继续</a></p>{% endif %}
+<details><summary>人工补齐变化事实（不调用模型）</summary>
+<p>只记录本章变化，quote 必须逐字摘录正文。此处保存候选记忆，随后仍需审阅批准正文。</p>
+<form method="post" action="/workflows/{{ workflow.id }}/memory-first/manual">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><input type="hidden" name="ordinal" value="{{ chapter.ordinal }}"><input type="hidden" name="body_hash" value="{{ chapter.body.content_hash }}">
+<label>变化列表<textarea name="changes" required placeholder='[{"module":"CHARACTERS","subject":"角色姓名","field":"status","value":"左肩受伤","quote":"正文中的逐字引文","active":true}]'>{{ chapter.memory_recovery.changes_json if chapter.memory_recovery else '' }}</textarea></label>
+{% if chapter.character_choices %}<label>同名人物归属（可选）<select name="entity_id"><option value="">按变化列表中的人物标识处理</option>{% for entity in chapter.character_choices %}<option value="{{ entity.id }}">{{ entity.name }} · {{ entity.id[:8] }}</option>{% endfor %}</select></label><p class="muted">同名人物需明确选择对应角色；只绑定与所选姓名一致的变化。也可在每条变化填写 entity_id。</p>{% endif %}
+<p class="muted">分类：CHARACTERS 人物、RELATIONSHIPS 关系、GLOBAL_STATE 局势、FACTIONS 势力、WORLD_RULES 规则、LOCATIONS 位置、ITEMS 物品、PLOT_THREADS 剧情线、FORESHADOWING 伏笔、RESOLVED_THREADS 已解决剧情、RECENT_EVENTS 事件。结束的状态沿用原分类和字段，active 填 false。</p>
+<label><input type="checkbox" name="confirm_no_changes" value="yes">确认本章没有状态变化（列表填 [] 时需要）</label>
+<label><input type="checkbox" name="confirm" value="yes" required>已核对所填内容与正文一致，保存候选记忆</label>
+<button>保存记忆并返回创作</button></form></details>
+{% else %}<details><summary>人工补齐摘要</summary><form action="/workflows/{{ workflow.id }}/partial-review/summaries/{{ chapter.ordinal }}" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><input type="hidden" name="body_hash" value="{{ chapter.body.content_hash }}">
+<label>章节摘要<textarea name="summary" required placeholder="仅填写正文中实际发生的事件"></textarea></label>
+<label>状态变化（JSON 对象）<textarea name="state_delta" required placeholder='例如：{"人物位置":"城门"}；确实无变化时填写 {}'></textarea></label>
+<label><input type="checkbox" name="confirm_no_changes" value="yes">我确认本章没有需要记录的状态变化（仅填写 {} 时需要）</label>
+<button class="secondary">预览人工摘要</button></form></details>
+{% endif %}
+{% endif %}</section>
+{% endfor %}
+{% if not chapters %}<p>目前没有新的连续合格章节可审阅。未通过检查的工作稿仍可在工作流页面阅读。</p>{% endif %}
+{% include 'components/author_edit_form.html' %}
+{% if segment %}
+<section class="panel"><h2>本次审阅：第 {{ segment.start_ordinal }}–{{ segment.end_ordinal }} 章</h2>
+<p>审阅期间不继续写作；取消后可以返回原暂停位置。</p>
+{% if segment.status == 'PREPARING' and not segment.artifact_manifest.get('review_step_id') %}
+<form action="/approval-segments/{{ segment.id }}/review" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ segment.revision }}">
+<label><input type="checkbox" name="provider_consent" value="yes" required>我已核对用量并确认旧请求停止，授权当前模型检查所选章节（可能收费）。</label><button>检查所选章节</button></form>
+{% elif segment.status == 'PREPARING' %}<p>范围检查已发起。<a href="/workflows/{{ workflow.id }}">查看结果或处理暂停</a>；不要重复发起。</p>
+{% else %}<p>范围检查通过，等待你的最终决定。</p>
+<form action="/approval-segments/{{ segment.id }}/approve" method="post" data-confirm="确认将所选章节保存为正式正文？"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ segment.revision }}"><button>批准并保存这 {{ segment.end_ordinal-segment.start_ordinal+1 }} 章</button></form>
+{% endif %}
+{% if segment.status == 'AWAITING_REVIEW' or workflow.status in ['PAUSED_REVIEW','PAUSED_PROVIDER','PAUSED_ATTEMPTS','PAUSED_AUTHOR_CONFIRMATION','PAUSED_CONTEXT_OVERFLOW'] %}
+<details><summary>高级操作：驳回整段，准备重新生成</summary><p>局部修改请使用上方“审阅意见与正文修改”。此操作会驳回本段；后续选择重新生成时会影响本段及其后未批准章节。</p>
+<form action="/approval-segments/{{ segment.id }}/reject" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ segment.revision }}"><label>整段重写要求<textarea name="reason" required placeholder="仅在需要整段重新创作时填写"></textarea></label><button class="secondary">驳回本段并记录重写要求</button></form></details>{% endif %}
+<form action="/approval-segments/{{ segment.id }}/cancel" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ segment.revision }}"><button class="secondary">取消本次分段审阅（保留正文）</button></form></section>
+{% elif eligibility.approvable_through > eligibility.approved_through %}
+<form action="/workflows/{{ workflow.id }}/partial-review/prepare" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label>从第 {{ eligibility.approved_through+1 }} 章审阅至<select name="end_ordinal">{% for n in range(eligibility.approved_through+1,eligibility.approvable_through+1) %}<option value="{{ n }}">第 {{ n }} 章</option>{% endfor %}</select></label><button>准备所选章节的审阅包（不调用模型）</button></form>
+{% endif %}
+{% if history %}<details><summary>分段审阅历史（{{ history|length }}）</summary>{% for item in history %}<p>第 {{ item.start_ordinal }}–{{ item.end_ordinal }} 章 · {{ {'APPROVED':'已正式保存','REJECTED':'已驳回','CANCELLED':'已取消','PREPARING':'准备审查','AWAITING_REVIEW':'待作者批准'}.get(item.status,item.status) }}</p>
+{% if item.status == 'REJECTED' and not item.artifact_manifest.get('revision_prepared') and not segment %}
+<p>{{ item.artifact_manifest.get('author_feedback','') }}</p><form action="/approval-segments/{{ item.id }}/revise" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ item.revision }}"><input type="hidden" name="workflow_revision" value="{{ workflow.revision }}"><p>将重新检查本段及其后未批准内容，保留旧稿和已正式保存章节。准备后回工作流授权运行。</p><button class="secondary">按驳回意见准备修订</button></form>{% endif %}{% endfor %}</details>{% endif %}
+{% endblock %}

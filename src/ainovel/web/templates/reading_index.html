@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block title %}已审核正文 · {{ project.title }}{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}/content-management">正文清理与审阅意见管理</a></p>
+<form method="get"><label>查找已采用正文 <input name="q" value="{{ query or '' }}" minlength="2" maxlength="100" placeholder="人物、事件或关键词"></label><button type="submit">查找原文</button></form>
+{% if query %}<section aria-label="原文检索结果">
+{% for match in matches %}<p><a href="/projects/{{ project.id }}/reading/{{ match.number }}">第 {{ match.number }} 章 · {{ match.title }}</a></p><p>{{ match.excerpt }}</p>{% else %}<p>未找到匹配的已批准正文。请调整关键词。</p>{% endfor %}
+<p class="muted">最多展示三处片段；搜索不调用模型，也不会把历史正文加入写作输入。</p></section>{% endif %}
+<div class="manuscript-library">
+  <p><a href="/projects/{{ project.id }}">← 返回项目</a>{% if project.active_workflow_id %} · <a href="/workflows/{{ project.active_workflow_id }}">继续创作 / 审阅候选正文</a>{% endif %}</p>
+  <p class="eyebrow">正文库 · 作者批准后自动收录</p>
+  <h1>{{ project.title }}</h1>
+  <p>已审核正文 · {{ total }} 章</p>
+  <p class="muted">每章只展示当前已批准版本；未批准的新稿不会替换这里的正文。历史记录保留在生成工作流，不随本页加载。</p>
+  {% if chapters %}
+  <ol class="manuscript-catalog" aria-label="已审核章节目录">
+    {% for chapter in chapters %}<li>
+      <a href="/projects/{{ project.id }}/reading/{{ chapter.official_chapter_number }}">第 {{ chapter.official_chapter_number }} 章 · {{ chapter.title }}</a>
+      <span class="muted">{{ chapter.visible_char_count }} 字 · {{ '已发布' if chapter.status == 'published' else '已批准' }}</span>
+    </li>{% endfor %}
+  </ol>
+  <nav class="manuscript-nav" aria-label="正文目录分页">
+    {% if page > 1 %}<a href="?page={{ page - 1 }}">上一页</a>{% endif %}
+    <span>第 {{ page }} 页 · 每页最多 50 章</span>
+    {% if has_next %}<a href="?page={{ page + 1 }}">下一页</a>{% endif %}
+  </nav>
+  {% else %}<section class="empty-state"><h2>暂无已审核正文</h2><p>生成完成或模型检查通过，不等于作者批准。请先审阅并批准已有章节，正文会自动出现在这里，无需再次导入。</p></section>{% endif %}
+</div>
+{% endblock %}

@@ -9,6 +9,7 @@ WORKFLOW_LABELS = {
     "PAUSED_PROVIDER": "模型调用暂停", "PAUSED_CONTEXT_OVERFLOW": "本次发送给 AI 的内容过长",
     "PAUSED_ATTEMPTS": "重试次数已用完", "PAUSED_REVIEW": "内容检查未通过",
     "PAUSED_STALE_VERSION": "设定版本变化暂停",
+    "PAUSED_AUTHOR_CONFIRMATION": "本次重试已完成，等待继续确认",
 }
 
 STAGE_ROADMAP_LABELS = {
@@ -25,7 +26,7 @@ STAGE_ROADMAP_LABELS = {
 
 RUN_LABELS = {
     "PLANNING": "生成章节计划", "GENERATING_CHAPTERS": "生成正文",
-    "REVIEWING_BATCH": "继续检查正文", "CREATING_CANDIDATE_BATCH": "整理候选正文",
+    "REVIEWING_BATCH": "完成内容检查，进入审阅", "CREATING_CANDIDATE_BATCH": "准备正文审阅",
 }
 
 STEP_LABELS = {

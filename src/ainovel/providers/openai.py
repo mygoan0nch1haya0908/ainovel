@@ -113,6 +113,17 @@ class OpenAIProvider:
 
         note_sdk_response(response,responses_api=True,api_key=getattr(self._client,'api_key',None))
         check_sdk_response_error(response)
+        from ainovel.providers.diagnostics import ResponseFailure, FailureReason
+        usage = getattr(response, 'usage', None)
+        metadata = ModelResponse(None, None, self._optional_string(getattr(response, 'id', None)),
+            self._optional_int(getattr(usage, 'input_tokens', None)),
+            self._optional_int(getattr(usage, 'output_tokens', None)), round((perf_counter()-started)*1000))
+        status = getattr(response, 'status', None)
+        if status is not None and status != 'completed':
+            reason = getattr(getattr(response, 'incomplete_details', None), 'reason', None)
+            failure = (FailureReason.TRUNCATED if reason == 'max_output_tokens' else
+                       FailureReason.REFUSED if reason == 'content_filter' else FailureReason.FINISH)
+            raise ResponseFailure(failure, response=metadata)
         try:
             output_text = response.output_text
             if not isinstance(output_text, str):

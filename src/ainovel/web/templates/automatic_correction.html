@@ -1,0 +1,116 @@
+{% extends 'base.html' %}
+{% block title %}自动纠错与人物记忆 · AI 小说工作台{% endblock %}
+{% block content %}
+{% with workspace_tab='correction' %}{% include 'components/batch_workspace_nav.html' %}{% endwith %}
+<h1>自动纠错与人物记忆</h1>
+<p>这里处理系统检查发现的人物与记忆问题。修改正文措辞、节奏或情节，请使用<a href="/workflows/{{ workflow.id }}/partial-review#review-feedback">审阅意见与局部修改</a>。</p>
+{% if author_edit_pending %}<p role="status">当前有作者提出的局部修改待处理。</p><a class="button" href="/workflows/{{ workflow.id }}/author-edit">查看修改结果并继续审阅</a>{% endif %}
+{% if memory_recovery %}<section class="panel"><h2>当前需要处理：第 {{ memory_recovery_ordinal }} 章记忆证据</h2>
+<p>{{ memory_recovery.detail }} 本次提取已保留；下方历史纠错成功记录不代表这次问题已解决。</p>
+<a class="button" href="/workflows/{{ workflow.id }}/memory-recovery/{{ memory_recovery_ordinal }}">修复人物与记忆，继续原计划</a></section>{% endif %}
+{% if latest_cycle %}
+<section class="panel" aria-labelledby="correction-outcome"><h2 id="correction-outcome">最近一次纠错结果</h2>
+{% if latest_cycle.status == 'DONE' %}<p>纠错复检通过。{% if latest_scope_approved %}本轮审阅章节已批准保存。{% elif approval_href %}请审阅并批准正文，再继续创作。{% else %}这是本轮历史检查结果，当前可用操作请见工作流。{% endif %}下方保留修改前后对照。</p>
+{% elif latest_cycle.status == 'APPLY' %}<p>纠错提案已生成，尚未应用。请核对下方差异，再确认修正并复检。</p>
+{% elif latest_cycle.status == 'AUTHOR' %}
+{% set last_attempt = attempts.get(latest_cycle.id) %}
+{% if last_attempt and last_attempt.status == 'FAILED' %}
+{% if last_attempt.error_detail and '[schema_mismatch]' in last_attempt.error_detail %}<p>{{ '复检结果' if latest_cycle.recheck_attempt_id else '纠错提案' }}未通过格式校验；可展开开发诊断查看具体字段。</p>
+{% else %}<p>{{ '复检调用失败' if latest_cycle.recheck_attempt_id else '纠错提案调用失败' }}；未自动重试。请核对用量后使用下方恢复操作，原有进度保留。</p>{% endif %}
+{% elif latest_cycle.applied %}<p>修改已应用，但复检未通过，暂不能批准。请查看复检意见。</p>
+{% else %}<p>提案未通过安全校验，尚未应用，请查看下方原因。</p>{% endif %}
+{% elif latest_cycle.status == 'RECHECK' %}<p>修改已应用，复检尚未完成；这不代表正文已通过审阅。</p>
+{% else %}<p>纠错提案尚未完成；不会因为刷新页面而重复调用模型。</p>{% endif %}
+{% if review_feedback %}
+{% for issue in review_feedback.payload.get('issues',[]) %}<p>复检意见：{{ issue }}</p>{% endfor %}
+{% for query in review_feedback.payload.get('evidence_queries',[]) %}<p>待补充证据：{{ query }}</p>{% endfor %}
+{% endif %}
+{% if approval_href %}<p><a class="button" href="{{ approval_href }}">审阅并批准正文</a></p><p>批准已完成章节后，可保留原计划继续未完成章节写作；不会重新生成已保存正文。</p>
+{% elif workflow.status == 'COMPLETED' %}<p><a href="/projects/{{ workflow.project_id }}/reading">阅读已审核正文</a> · <a href="/projects/{{ workflow.project_id }}">返回项目安排下一批创作</a></p>{% endif %}
+</section>
+{% endif %}
+<section class="panel"><h2>自动维护与继续写作</h2>
+{% if maintenance_enabled %}<p>已启用：摘要同时提取人物；检查失败后，证据充分的修正自动应用并复检。不会自动批准正文。</p>
+{% else %}<p>这是兼容旧流程的任务。可为后续步骤启用人物提取和有限自动纠错；不会重跑历史调用。</p>
+<form method="post" action="/workflows/{{ workflow.id }}/maintenance/enable"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><button>启用自动维护（不调用模型）</button></form>{% endif %}
+{% if not author_edit_pending and not memory_recovery and can_continue_after_approval %}
+{% include 'components/continue_after_approval.html' %}
+{% elif latest_cycle and latest_cycle.status == 'APPLY' and not latest_cycle.applied %}
+<p><a class="button" href="#correction-diff">查看修改并确认下一步</a></p>
+{% elif latest_cycle and latest_cycle.bindings.get('local_context_blocked') %}<p>请先返回章节审阅核对相关内容；当前缺少纠错依据，继续调用模型不会解决此阻塞。</p>
+{% elif not author_edit_pending and not memory_recovery and (can_continue_generation or can_resume) %}
+<p><a class="button" href="/workflows/{{ workflow.id }}#workflow-next-step">返回创作进度并继续</a></p>{% endif %}
+</section>
+<details class="panel"><summary>为已有章节补充人物记忆</summary><p>独立提取，不重写正文、摘要或审阅清单。每次选择 1–5 章，串行每章最多一次调用，失败即停止。</p><details><summary>查看调用模型与接口</summary><p>当前模型：{{ workflow.provider_name }} / {{ workflow.model_name }}。{% if model_endpoint %}接口：{{ model_endpoint }}{% endif %}</p></details>
+{% if body_ordinals %}<p>可选章节：{{ body_ordinals|join('、') }}</p><form method="post" action="/workflows/{{ workflow.id }}/character-memory/backfill"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><label>章节号（逗号分隔）<input name="ordinals" placeholder="1,2" required></label><label><input type="checkbox" name="provider_consent" value="yes" required>授权将所选章节正文发送给当前配置模型，可能收费；成功提取过且正文未变的章节不重复调用。</label><button class="secondary">提取所选章节人物</button></form>{% endif %}
+{% for job in backfill_jobs %}<p>{{ job.created_at }} · {{ {'ACTIVE':'补提取中，若旧进程已退出请先核对用量','COMPLETED':'人物补提取完成','FAILED':'补提取已停止；请查看模型诊断，未重发失败请求'}[job.status] }}</p>
+{% if job.status == 'ACTIVE' and workflow.status in ['PAUSED_PROVIDER','PAUSED_ATTEMPTS','PAUSED_AUTHOR_CONFIRMATION'] %}<form method="post" action="/character-backfills/{{ job.id }}/recover"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><label><input type="checkbox" name="provider_consent" value="yes" required>旧请求已结束，恢复已保存结果并继续本次授权范围内的剩余章节；未知请求不会重发。</label><button class="secondary">恢复补提取进度</button></form>{% endif %}{% endfor %}</details>
+<p>只更正有明确证据的摘要人物记录，不改正文，不自动批准章节。同名、别名或证据不足时交由作者判断。</p>
+<section class="panel" id="correction-diff"><h2>检查失败后的有限修正</h2>
+<p>先核对相关证据，能本地确定的修改直接形成差异；身份有歧义时先由你确认。每轮最多新增 2 次模型调用：一次提案和一次复检，可能收费；本地提案只需复检。正文仍需作者批准，打开页面不会调用模型。</p>
+<details><summary>开发诊断 · 调用限制</summary><p>纠错提案输出预算 16,000 tokens、超时 600 秒，仍受模型能力和剩余总预算限制。失败即停止。</p></details>
+{% if workflow.status == 'PAUSED_REVIEW' %}
+<form method="post" action="/workflows/{{ workflow.id }}/automatic-correction/enable">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label><input type="checkbox" name="provider_consent" value="yes" required>已核对用量并确认旧请求停止，授权将相关问题、字段及证据片段发送给当前配置模型；修正后按当前审阅范围复检，可能收费。</label>
+<button>启用自动纠正并继续检查</button></form>
+{% else %}<p>仅在内容审阅失败且没有待补充证据时可以启动；成功后仍需作者批准。</p>{% endif %}
+{% for cycle in cycles %}
+{% if not loop.first %}<details class="panel"><summary>历史纠错 · {{ cycle.created_at }}</summary>{% endif %}
+<article><h3>{{ {'PROPOSE':'正在核对可自动修复的问题','APPLY':'修正提案已生成，等待你确认差异','RECHECK':'已修正，等待或正在复检','AUTHOR':'需要作者判断','DONE':'本轮复检通过'}[cycle.status] }}</h3>
+{% if cycle.bindings.get('local_context_blocked') %}<p>未找到足够的局部纠错依据，本轮没有调用模型。请返回审阅页核对原文、摘要与计划；调整相关内容后重新检查。</p><p><a href="/workflows/{{ workflow.id }}/partial-review">返回章节审阅</a> · <a href="/workflows/{{ workflow.id }}">返回工作流查看当前操作</a></p>{% endif %}
+{% if cycle.bindings.get('proposal_source') in ['local_evidence','local_character_match'] %}<p>根据现有证据在本地整理了修改，没有调用模型生成提案。</p>{% endif %}
+<details><summary>开发诊断 · 调用记录与失败详情</summary>
+<p>{{ cycle.created_at }} · 提案调用：{{ '已预留' if cycle.proposal_reserved else '未开始' }} · 复检调用：{{ '已预留' if cycle.recheck_reserved else '未开始' }}</p>
+{% for reason in cycle.reasons %}<p>{{ reason }}</p>{% endfor %}
+{% set attempt = attempts.get(cycle.id) %}
+{% if attempt %}<p>最近调用：{{ attempt.status }}{% if attempt.error_code %} · {{ attempt.error_code }}{% endif %} · 输入 {{ attempt.input_tokens if attempt.input_tokens is not none else '未知' }} / 输出 {{ attempt.output_tokens if attempt.output_tokens is not none else '未知' }} tokens</p>{% endif %}
+{% if attempt and attempt.status == 'FAILED' %}
+<p><strong>{{ '复检失败详情' if cycle.recheck_attempt_id else '提案失败详情' }}：</strong>{{ attempt.error_detail or '没有保留详细原因，无法还原当时的失败字段。' }}</p>
+{% if attempt.error_detail and 'unknown_field' in attempt.error_detail %}<p class="muted">该字段未保留或已脱敏，无法从此记录还原具体位置；不会为了补日志自动重试。</p>{% endif %}
+{% with diagnostic=llm_diagnostics.get(attempt.id) %}{% if diagnostic %}<details><summary>查看调用诊断与耗时</summary>{% include '_llm_diagnostic.html' %}</details>{% endif %}{% endwith %}
+{% endif %}
+</details>
+{% if not cycle.proposal and not cycle.applied %}<p>未生成可用纠错提案，未应用任何修改；原正文和摘要保留。</p>{% endif %}
+{% if (current_step_id == cycle.bindings.get('proposal_step_id') or current_step_id == cycle.review_step_id) and workflow.status in ['PAUSED_PROVIDER','PAUSED_ATTEMPTS','PAUSED_AUTHOR_CONFIRMATION','PAUSED_REVIEW'] %}
+{% if cycle.status == 'AUTHOR' and not cycle.applied and not cycle.recheck_reserved and not cycle.bindings.get('local_context_blocked') %}
+<form method="post" action="/correction-cycles/{{ cycle.id }}/retry">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label><input type="checkbox" name="provider_consent" value="yes" required>已核对用量并确认旧请求停止，{% if maintenance_enabled %}授权最多两次模型调用：一次提案和一次复检（可能收费）；通过证据校验后自动应用修正，正文仍由我批准。{% else %}授权当前模型重新生成一次修正提案（可能收费）；保留旧记录，生成后先让我确认。{% endif %}</label>
+<button>{{ '重试有限自动纠错' if maintenance_enabled else '重新生成纠错提案（一次）' }}</button></form>
+{% elif cycle.status == 'APPLY' and not cycle.applied %}
+<p>下方仅是待确认差异，尚未修改摘要。确认后应用修正并复检；通过后仍需你批准正文。</p>
+<form method="post" action="/correction-cycles/{{ cycle.id }}/confirm">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+{% if cycle.bindings.get('requires_identity_confirmation') %}<label><input type="checkbox" name="identity_confirmed" value="yes" required>我已核对下方正文与计划证据，确认这是同一角色的姓名记录错误，而非别名或另一人物。</label>{% endif %}
+<label><input type="checkbox" name="provider_consent" value="yes" required>确认下方差异并授权一次模型复检（可能收费）。</label>
+<button>应用修改并继续检查</button></form>
+{% endif %}{% endif %}
+{% if cycle.status in ['PROPOSE','RECHECK'] and workflow.status == 'PAUSED_AUTHOR_CONFIRMATION' %}
+<form method="post" action="/correction-cycles/{{ cycle.id }}/recover">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label><input type="checkbox" name="provider_consent" value="yes" required>从已保存结果恢复，不重发提案；授权剩余的至多一次复检（可能收费）。</label>
+<button class="secondary">恢复已保存的纠错进度</button></form>{% endif %}
+{% if cycle.proposal %}<h4>{{ '已应用的修改' if cycle.applied else '未应用的提案差异' }}</h4>
+{% for reason in cycle.proposal.get('unresolved_reasons',[]) %}<p>尚未解决：{{ reason }}</p>{% endfor %}
+{% for change in cycle.proposal.corrections %}
+<p>{{ {'employer':'雇主','client':'委托人','protagonist':'主角'}.get(change.role, '人物姓名') }}：<del>{{ change.old_value }}</del> → <ins>{{ change.new_value }}</ins></p>
+<details open><summary>核对正文与计划依据</summary>{% for ref in change.evidence %}<p>{{ '正文' if ref.source_type == 'chapter_draft' else '已确认计划' }}</p><blockquote>{{ ref.quote }}</blockquote>{% endfor %}</details>
+<details><summary>开发诊断 · 字段与来源定位</summary><p>{{ change.path }}</p>{% for ref in change.evidence %}<p>{{ ref.source_type }} · {{ ref.source_id }} · 字符 {{ ref.start }}—{{ ref.end }}</p>{% endfor %}</details>
+{% endfor %}{% endif %}</article>{% if not loop.first %}</details>{% endif %}{% endfor %}</section>
+<section class="panel" id="character-decisions"><h2>手动处理人物姓名与登记</h2>
+<p>新人物先从正文提取为候选。启用自动维护后，随正文通过一致性审阅和作者批准，无重名或明确身份冲突的自动登记到人物库。同名歧义交作者选择；姓名查重不等于已完成时间线检查。</p>
+<details><summary>查看已登记人物库（{{ entities|length }} 人）</summary><ul>{% for entity in entities %}<li>{{ entity.name }}</li>{% else %}<li>尚无已登记角色；下方候选会随正文审批登记，也可由作者手动确认。</li>{% endfor %}</ul></details>
+{% if not characters_enabled %}<form method="post" action="/workflows/{{ workflow.id }}/character-memory/enable">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<button class="secondary">为后续摘要启用人物提取（此操作不调用模型）</button></form>{% else %}<p>后续摘要已启用人物提取；历史章节不会自动重跑。</p>{% endif %}
+{% for person in people %}<article><h3>{{ person.name }} · {{ {'CANDIDATE':'候选','PENDING':'待确认','OFFICIAL':'正式','INVALIDATED':'已失效','REJECTED':'已拒绝'}[person.status] }}</h3>
+<p>本批第 {{ person.ordinal }} 章 · {{ person.identity }}</p>
+{% if person.entity_id and person.status=='PENDING' %}<p>人物已登记到人物库；正式人物记忆仍需补齐适用剧情范围。无需再次创建同一人物。</p>{% endif %}
+<details><summary>原文证据</summary>{% for ref in person.evidence %}<blockquote>{{ ref.quote }}</blockquote><small>{{ ref.source_id }} · {{ ref.start }}—{{ ref.end }}</small>{% endfor %}</details>
+{% if person.status in ['CANDIDATE','PENDING'] %}<form method="post" action="/character-observations/{{ person.id }}/resolve">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ person.revision }}">
+<label>处理方式<select name="action">{% if not person.entity_id %}<option value="CREATE">确认为新人物</option>{% endif %}<option value="LINK">关联已有角色</option><option value="REJECT">拒绝登记</option></select></label>
+<label>已有角色（仅关联时选择）<select name="entity_id"><option value="">不选择</option>{% for entity in entities %}<option value="{{ entity.id }}" {% if person.entity_id==entity.id %}selected{% endif %}>{{ entity.name }} · {{ entity.id }}</option>{% endfor %}</select></label>
+<button class="secondary">确认人物身份决定</button></form>{% endif %}</article>{% else %}<p>暂无人物候选。启用后会随正常章节摘要提取，不增加逐人物调用。</p>{% endfor %}</section>
+{% endblock %}

@@ -120,6 +120,9 @@ def create_app(
     provider_registry: ProviderRegistry | None = None,
     *,
     orchestrator_request_timeout_seconds: float = 60.0,
+    writer_request_timeout_seconds: float | None = None,
+    coverage_request_timeout_seconds: float | None = None,
+    summary_request_timeout_seconds: float | None = None,
     profile_vault: SecretVault | None = None,
     profile_transport=None,
     provider_resolver: ProviderResolver | None = None,
@@ -165,6 +168,9 @@ def create_app(
         app.state.provider_registry,
         AgentRunner(),
         request_timeout_seconds=orchestrator_request_timeout_seconds,
+        writer_request_timeout_seconds=writer_request_timeout_seconds,
+        coverage_request_timeout_seconds=coverage_request_timeout_seconds,
+        summary_request_timeout_seconds=summary_request_timeout_seconds,
         provider_resolver=app.state.provider_resolver,
     )
     app.state.orchestrator_factory = lambda: orchestrator
@@ -192,7 +198,36 @@ def create_app(
     from ainovel.web.model_profile_routes import router as model_profile_router
 
     app.include_router(web_router)
+    from ainovel.web.content_management_routes import router as content_management_router
+    app.include_router(content_management_router)
+    @app.middleware('http')
+    async def removed_content_links(request, call_next):
+        parts = request.url.path.strip('/').split('/')
+        if len(parts) >= 2 and parts[0] in ('workflows', 'memory-extractions'):
+            from ainovel.models import GenerationWorkflow, MemoryExtractionJob
+            model = GenerationWorkflow if parts[0] == 'workflows' else MemoryExtractionJob
+            with app.state.session_factory() as session:
+                row = session.get(model, parts[1])
+                removed = row and getattr(row, 'last_error_code' if model is GenerationWorkflow else 'error_code') == 'content_removed'
+                if removed:
+                    if request.method == 'GET':
+                        from fastapi.responses import RedirectResponse
+                        return RedirectResponse(f'/projects/{row.project_id}/content-management', status_code=303)
+                    return JSONResponse({'detail':'该任务的正文已清理，请返回项目新建任务；意见仍保留。'},status_code=409)
+        return await call_next(request)
+    from ainovel.web.reading_routes import router as reading_router
+    app.include_router(reading_router)
     app.include_router(workflow_router)
+    from ainovel.web.artifact_routes import router as artifact_router
+    app.include_router(artifact_router)
+    from ainovel.web.partial_approval_routes import router as partial_approval_router
+    app.include_router(partial_approval_router)
+    from ainovel.web.author_edit_routes import router as author_edit_router
+    app.include_router(author_edit_router)
+    from ainovel.web.automatic_correction_routes import router as automatic_correction_router
+    app.include_router(automatic_correction_router)
+    from ainovel.web.character_backfill_routes import router as character_backfill_router
+    app.include_router(character_backfill_router)
     from ainovel.web.revision_routes import router as revision_router
     app.include_router(revision_router)
     app.include_router(memory_router)

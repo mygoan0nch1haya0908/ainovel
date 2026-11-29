@@ -9,6 +9,7 @@ from ainovel.app import _default_provider_registry, create_app
 from ainovel.config import Settings
 from ainovel.providers.registry import ProviderRegistry
 from ainovel.services.workflows import WorkflowBudgets
+from ainovel.agents.summary_policy import SUMMARY_OUTPUT_TOKENS
 
 
 CHAPTER_TEST_CONTEXT_WINDOW = 32_000
@@ -25,9 +26,9 @@ CHAPTER_TEST_BUDGETS = WorkflowBudgets(
     planner_input=64_000,
     planner_output=16_000,
     writer_input=32_000,
-    writer_output=12_000,
+    writer_output=32_000,
     summarizer_input=16_000,
-    summarizer_output=4_000,
+    summarizer_output=SUMMARY_OUTPUT_TOKENS,
     reviewer_input=32_000,
     reviewer_output=4_000,
 )
@@ -60,6 +61,9 @@ def create_chapter_test_app(
         resolved_database_url,
         provider_registry=registry,
         orchestrator_request_timeout_seconds=CHAPTER_TEST_REQUEST_TIMEOUT_SECONDS,
+        writer_request_timeout_seconds=900.0,
+        coverage_request_timeout_seconds=600.0,
+        summary_request_timeout_seconds=600.0,
         profile_vault=profile_vault,
         profile_transport=profile_transport,
         provider_resolver=provider_resolver,

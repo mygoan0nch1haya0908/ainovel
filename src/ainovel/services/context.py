@@ -178,7 +178,7 @@ class ContextIndexService:
             raise
         return len(desired)
 
-    def index_workflow_artifact(self, artifact_id: str) -> ContextSource:
+    def index_workflow_artifact(self, artifact_id: str, *, _commit: bool = True) -> ContextSource:
         artifact = self.session.get(WorkflowArtifact, artifact_id)
         if artifact is None:
             raise ValueError("workflow artifact not found")
@@ -236,7 +236,8 @@ class ContextIndexService:
                     and row.excerpt_end == excerpt_end
                 ):
                     self._mirror(row)
-                    self.session.commit()
+                    if _commit:
+                        self.session.commit()
                     return row
                 self.session.execute(
                     update(ContextPacketItem)
@@ -266,7 +267,8 @@ class ContextIndexService:
             self.session.add(row)
             self.session.flush()
             self._mirror(row)
-            self.session.commit()
+            if _commit:
+                self.session.commit()
             return row
         except Exception:
             self.session.rollback()
@@ -382,16 +384,21 @@ class ContextIndexService:
         records.extend(self._official_memory_records(project.id))
         return records
 
-    def _official_memory_records(self, project_id: str) -> list[dict[str, object]]:
+    def _official_memory_records(
+        self, project_id: str, *, chapter_numbers: tuple[int, ...] | None = None,
+    ) -> list[dict[str, object]]:
         # Window by formal chapter number, never workflow ordinal, revision or
         # insertion time. Phase 1 approval is authoritative even before reconcile.
-        chapters = self.session.scalars(
-            select(Chapter).where(
-                Chapter.project_id == project_id,
-                Chapter.status.in_(("official", "published")),
-                Chapter.official_chapter_number.is_not(None),
-            ).order_by(Chapter.official_chapter_number.desc()).limit(EVENT_CHAIN_LIMIT)
-        ).all()
+        query = select(Chapter).where(
+            Chapter.project_id == project_id,
+            Chapter.status.in_(("official", "published")),
+            Chapter.official_chapter_number.is_not(None),
+        ).order_by(Chapter.official_chapter_number.desc())
+        if chapter_numbers is None:
+            query = query.limit(EVENT_CHAIN_LIMIT)
+        else:
+            query = query.where(Chapter.official_chapter_number.in_(chapter_numbers))
+        chapters = self.session.scalars(query).all()
         records: list[dict[str, object]] = []
         for distance, chapter in enumerate(chapters):
             batch = self.session.get(WritingBatch, chapter.batch_id)
@@ -406,6 +413,8 @@ class ContextIndexService:
                 or workflow is None or workflow.project_id != project_id
             ):
                 continue
+            from ainovel.services.partial_approval import fingerprint, original_ordinal, segment_for_batch
+            source_ordinal = original_ordinal(self.session, chapter)
             artifacts = {
                 artifact.kind: artifact
                 for artifact in self.session.scalars(
@@ -416,8 +425,8 @@ class ContextIndexService:
                     ).where(
                         WorkflowArtifact.workflow_id == workflow.id,
                         WorkflowStep.workflow_id == workflow.id,
-                        WorkflowStep.ordinal == chapter.ordinal,
-                        WorkflowArtifact.ordinal == chapter.ordinal,
+                        WorkflowStep.ordinal == source_ordinal,
+                        WorkflowArtifact.ordinal == source_ordinal,
                         WorkflowStep.status.in_(("COMPLETED", "validated")),
                         WorkflowArtifact.kind.in_(("chapter_draft", "chapter_summary_delta")),
                     )
@@ -435,8 +444,17 @@ class ContextIndexService:
                 or summary.content_hash != sha256((summary.text_content or "").encode("utf-8")).hexdigest()
             ):
                 continue
+            segment = segment_for_batch(self.session, batch.id) if chapter_numbers is not None else None
+            if segment:
+                proof = next((item for item in segment.artifact_manifest['chapters']
+                              if item['ordinal'] == source_ordinal), None)
+                if (segment.status != 'APPROVED' or segment.workflow_id != workflow.id or not proof
+                        or proof['body_id'] != draft.id or proof['body_hash'] != fingerprint(draft.payload)
+                        or proof['summary_id'] != summary.id or proof['summary_hash'] != fingerprint(summary.payload)):
+                    continue
             try:
-                delta = ChapterSummaryDelta.model_validate(summary.payload)
+                from ainovel.services.character_memory import parse_summary
+                delta = parse_summary(summary.payload)
             except ValueError:
                 continue
             if delta.state_delta != chapter.state_delta:
@@ -448,7 +466,10 @@ class ContextIndexService:
                 "summary": summary.payload,
             }).encode("utf-8")).hexdigest()
             values = [("event_chain", 3, {"state_delta": chapter.state_delta})]
-            if distance < RECENT_SUMMARY_LIMIT:
+            from ainovel.agents.memory_first import is_memory_patch, short_digest
+            if is_memory_patch(chapter.state_delta):
+                values = []  # Current fields live in canonical memory, not a growing event chain.
+            if chapter_numbers is not None or distance < RECENT_SUMMARY_LIMIT:
                 values.append(("chapter_summary", 4, {"summary": delta.summary}))
             for source_type, layer, value in values:
                 record = self._record(
@@ -513,6 +534,9 @@ class ContextIndexService:
 
     @classmethod
     def _artifact_text(cls, artifact: WorkflowArtifact) -> str:
+        from ainovel.agents.memory_first import is_memory_patch, StoredMemory
+        if artifact.kind=='chapter_summary_delta' and is_memory_patch(artifact.payload.get('state_delta')):
+            return StoredMemory.model_validate(artifact.payload).summary
         if artifact.text_content and artifact.text_content.strip():
             return artifact.text_content
         if artifact.kind in {"chapter_summary", "scene_summary", "chapter_summary_delta"}:
@@ -706,6 +730,10 @@ class ContextBuilder:
             ).all()
         }
         validator = ContextIndexService(self.session)
+        from ainovel.services.memory_first import policy as memory_policy
+        if memory_policy(self.session,workflow.id):
+            rows=[r for r in rows if not (r.state_scope==workflow_scope and r.source_type in {
+                'event_chain','chapter_summary','scene_summary','chapter_summary_delta','summary_delta','state_delta'})]
         for row in rows:
             if row.state_scope == workflow_scope:
                 artifact = artifacts.get(row.source_id)
@@ -746,7 +774,17 @@ class ContextBuilder:
                 row.id,
             ),
         )
+        from ainovel.services.memory_first import policy as memory_policy
+        from ainovel.agents.memory_first import short_digest
+        memory_mode=bool(memory_policy(self.session,workflow.id))
+        summaries_seen=0
         for row in sorted_rows:
+            if memory_mode and row.layer in (3,4):
+                if row.state_scope==workflow_scope or row.source_type!='chapter_summary':
+                    continue
+                summaries_seen+=1
+                if summaries_seen>max(0,3-(step.ordinal or 1)):
+                    continue
             stable_key = f"{row.source_type}:{row.source_id}"
             if stable_key in candidates:
                 continue
@@ -760,7 +798,7 @@ class ContextBuilder:
             candidates[stable_key] = ContextCandidate(
                 stable_key=stable_key,
                 layer=layer,
-                text=row.text,
+                text=short_digest(row.text) if memory_mode and row.layer==4 else row.text,
                 required=required,
                 relevance=100 if required else 50,
                 temporal_distance=temporal_distance,

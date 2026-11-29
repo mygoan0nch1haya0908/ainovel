@@ -417,6 +417,9 @@ class StageService:
     def start_next_batch(
         self, stage_id: str, actor: str, provider_name: str, model_name: str,
         requested_chapters: int = 5, *, budgets: WorkflowBudgets = DEFAULT_BUDGETS,
+        automatic_maintenance: bool = False,
+        memory_first: bool = False,
+        creation_first: bool = False,
     ) -> StageBatchStart:
         if type(requested_chapters) is not int or not 1 <= requested_chapters <= 5:
             raise ValueError("requested chapters must be from 1 to 5")
@@ -459,6 +462,9 @@ class StageService:
             self._audit(current, "stage_batch_started", actor, {"workflow_id": workflow.id, "roadmap_id": roadmap_id})
         workflow = WorkflowService(self.session).start(project_id, provider_name, model_name, len(selected), budgets,
                                                        generation_version=2,
+                                                       automatic_maintenance=automatic_maintenance,
+                                                       memory_first=memory_first,
+                                                       creation_first=creation_first,
                                                        _planning_format=version.payload.get('format'),
                                                        model_profile_version_id=version.model_profile_version_id,
                                                        _before_commit=attach)
@@ -473,11 +479,19 @@ class StageService:
             return None
         version = self.roadmap(mapping.roadmap_id)
         nodes = self.workflow_nodes(workflow_id)
+        reserved_count = len(nodes)
+        if ordinal is not None and ordinal < 0:
+            from ainovel.services.partial_approval import active_segment
+            segment = active_segment(self.session, workflow_id)
+            if segment is None:
+                raise ValueError('range review has no active segment')
+            nodes = [n for n in nodes if segment.start_ordinal <= n.ordinal <= segment.end_ordinal]
+            ordinal = None
         result = {"stage_id": mapping.stage_id, "roadmap_id": version.id,
                   "confirmed_chapters": mapping.confirmed_start,
                   "goal": version.payload["goal"]}
         if version.payload.get('format') == PLOT_FORMAT:
-            slots = {slot['stage_ordinal']: slot for slot in chapter_slots(version.payload, mapping.confirmed_start, len(nodes))}
+            slots = {slot['stage_ordinal']: slot for slot in chapter_slots(version.payload, mapping.confirmed_start, reserved_count)}
             selected = [{**slots[n.stage_ordinal], 'ordinal': n.ordinal, 'book_ordinal': n.book_ordinal}
                         for n in nodes if ordinal is None or n.ordinal == ordinal]
             point_ids = {slot['point_id'] for slot in selected}

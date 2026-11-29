@@ -283,6 +283,11 @@ class BatchService:
         return self.get(batch.id)
 
     def reject(self, batch_id: str, reason: str, *, _commit: bool = True) -> WritingBatch:
+        from ainovel.services.partial_approval import segment_for_batch, PartialApprovalService
+        segment = segment_for_batch(self.session, batch_id)
+        if _commit and segment:
+            PartialApprovalService(self.session).reject(segment.id, segment.revision, reason, 'author')
+            return self.get(batch_id)
         normalized_reason = reason.strip()
         if not normalized_reason:
             self.session.rollback()
@@ -343,6 +348,16 @@ class BatchService:
                 batch = self.get(batch_id)
                 if batch.status != "ready_for_review":
                     raise ValueError("approval conflict")
+                from ainovel.services.partial_approval import active_segment, PartialApprovalService
+                segment = active_segment(self.session, batch.source_workflow_id) if batch.source_workflow_id else None
+                if segment and segment.batch_id == batch.id:
+                    PartialApprovalService(self.session).validate_approval(segment, batch)
+                else:
+                    segment = None
+                from ainovel.services.creation_first import open_blockers
+                if batch.source_workflow_id and open_blockers(self.session,batch.source_workflow_id,
+                        through=segment.end_ordinal if segment else None):
+                    raise ValueError('请先处理本次审阅范围内的作者决定')
                 chapters = self.list_chapters(batch.id)
                 self._validate_planned_chapters(batch, chapters)
                 self._validate_visible_counts(chapters)
@@ -420,9 +435,18 @@ class BatchService:
                 else:
                     from ainovel.services.stages import StageService
 
-                    StageService(self.session).commit_batch_progress(batch, chapters, first_number, actor)
+                    if segment:
+                        PartialApprovalService(self.session).apply_segment_progress(segment, batch, chapters, first_number, actor)
+                    else:
+                        StageService(self.session).commit_batch_progress(batch, chapters, first_number, actor)
                     from ainovel.services.story_memory import StoryMemoryService
+                    from ainovel.services.memory_first import MemoryFirstService
+                    MemoryFirstService(self.session).promote_batch(batch.id)
                     StoryMemoryService(self.session).promote_batch(batch.id, actor)
+                    from ainovel.services.character_memory import CharacterMemoryService
+                    CharacterMemoryService(self.session).promote_batch(batch.id, actor)
+                    if segment:
+                        PartialApprovalService(self.session).finish_approval(segment, actor)
                     self._add_audit(
                         batch.project_id,
                         "writing_batch",

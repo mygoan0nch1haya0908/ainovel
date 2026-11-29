@@ -21,6 +21,7 @@
   <h2 id="setup-heading">设置与创作入口</h2>
   {% if reuse_notice %}<p class="notice">{{ reuse_notice }}</p>{% endif %}
   <form action="/chapter-test" method="post" data-outline-setup novalidate data-confirm="确认所选模式及其输入，并创建一个尚未运行的测试任务？">
+    <label><input type="checkbox" name="automatic_maintenance" value="yes" checked>独立单章启用人物记忆与有限自动纠错（每轮最多新增两次调用；阶段批次在启动时另行选择）。</label>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="submission_token" value="{{ submission_token }}">
     <fieldset class="entry-mode"><legend>选择创作入口</legend>

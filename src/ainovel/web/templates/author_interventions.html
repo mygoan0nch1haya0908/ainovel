@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% block title %}作者介入 · AI 小说工作台{% endblock %}
+{% block content %}
+<p><a href="/workflows/{{ workflow.id }}#workflow-next-step">← 返回创作</a></p>
+<h1>作者介入</h1>
+<p>这里保留需要你决定的剧情问题，以及本批自动调整的差异。正文仍按每批最多五章审批后正式保存。</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if blocking %}<p role="status">下一段剧情依赖未决问题。请选择有意安排，或填写已经核对的作者决定；“稍后处理”会保留该阻塞。</p>{% endif %}
+{% for row in items %}
+<section><h2>本批第 {{ row.ordinal }} 章</h2>
+{% for item in row.payload['items'] %}
+<p>{{ item.message }}</p>
+{% if item.possible_intentional %}<p class="muted">可能是有意伏笔或叙述误导，尚未据此修改正文。</p>{% endif %}
+{% if item.status in ['OPEN','DEFERRED'] %}
+<form method="post" action="/workflows/{{ workflow.id }}/author-decisions/{{ row.id }}/{{ loop.index0 }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label>作者决定<textarea name="note" maxlength="300" required placeholder="说明真实设定或有意安排。只有这条决定会传给后续创作。">{{ item.note or '' }}</textarea></label>
+<button name="action" value="INTENTIONAL">标为有意安排</button>
+<button name="action" value="RESOLVED">已核对，采用此决定</button>
+<button class="secondary" name="action" value="DEFERRED">稍后处理</button>
+</form>
+{% else %}<p>{{ '有意安排' if item.status == 'INTENTIONAL' else '作者已决定' }}：{{ item.note }}</p>{% endif %}
+{% endfor %}</section>
+{% else %}<p>当前没有需要你判断的剧情问题。</p>{% endfor %}
+{% if can_resume %}<form action="/workflows/{{ workflow.id }}/resume" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>返回原计划，恢复创作准备</button></form><p class="muted">恢复后回到正文生成入口；本页保存决定和恢复准备都不调用模型。</p>{% else %}<p><a class="button" href="/workflows/{{ workflow.id }}#workflow-next-step">返回创作，继续下一步</a></p>{% endif %}
+<details><summary>查看本批自动调整{% if adjustments %}（{{ adjustments|length }}）{% endif %}</summary>
+{% for row in adjustments %}<section><h2>本批第 {{ row.ordinal }} 章</h2>
+{% for fix in row.payload.fixes %}<p><del>{{ fix.old }}</del> → <ins>{{ fix.new }}</ins></p><blockquote>{{ fix.quote }}</blockquote>{% endfor %}
+{% if row.payload.status == 'APPLIED' %}
+<form method="post" action="/workflows/{{ workflow.id }}/adjustments/{{ row.id }}/undo" data-confirm="恢复这些字句并重新检查本章及后续候选稿？已写正文会保留，当前未批准审阅包会作废。">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<button class="secondary">撤销这次调整，保留正文重新检查</button></form>
+<p class="muted">仅适用于未批准内容，任务须空闲。操作不调用模型；后续检查仍需在创作页授权，可能收费。</p>
+{% else %}<p>作者已撤销该调整，后续不会再次自动应用同一替换。</p>{% endif %}</section>
+{% else %}<p>本批没有自动修改正文。</p>{% endfor %}</details>
+{% if not enabled and workflow.generation_version == 2 %}<details><summary>切换为创作优先流程</summary><p>新写章节同时生成候选事实，本地筛选重要记忆。旧稿保留；旧稿缺少候选事实时仍完成原提取步骤。每批审批继续保留。</p>
+<form method="post" action="/workflows/{{ workflow.id }}/creation-first"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><button>在当前暂停点启用</button></form></details>{% endif %}
+{% endblock %}

@@ -142,6 +142,14 @@ def test_v2_short_drafts_are_durably_repaired_twice_before_evidenced_promotion(
     assert second.completed_step is None
     assert next_payload["repair"]["visible_count"] == 2799
     assert next_payload["repair"]["minimum_gap"] == 1701
+    assert next_payload["repair"]["target_gap"] == 2401
+    assert next_payload["length_requirement"] == {
+        'minimum': 4500, 'maximum': 6000, 'target': 5200,
+        'counting': 'body_only_non_whitespace_characters_including_punctuation',
+    }
+    assert '4500' in provider.requests[1].system_prompt
+    assert '6000' in provider.requests[1].system_prompt
+    assert 'target_characters' in provider.requests[1].system_prompt
     assert next_payload["repair"]["draft"]["body"] == first_body
     assert work_draft.visible_count == 3386
     assert work_draft.repair_count == 1

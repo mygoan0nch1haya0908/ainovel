@@ -32,7 +32,9 @@ def test_response_budget_boundary_pauses_before_plan_artifact(
     assert getattr(workflow, f"actual_{dimension}_tokens") == limit + excess
     assert result.status == ("PAUSED_ATTEMPTS" if excess else "AWAITING_PLAN_APPROVAL")
     artifacts = session.scalars(select(WorkflowArtifact).where(WorkflowArtifact.workflow_id == workflow.id)).all()
-    assert len(artifacts) == (0 if excess else 1)
+    assert sorted(artifact.kind for artifact in artifacts) == (
+        ["author_review_note_snapshot"] if excess else ["author_review_note_snapshot", "batch_plan"]
+    )
     attempt = session.scalar(select(ModelAttempt).join(WorkflowStep).where(WorkflowStep.workflow_id == workflow.id))
     assert getattr(attempt, f"{dimension}_tokens") == allowance + excess
     if excess:
@@ -138,7 +140,10 @@ def test_actual_qwen_parse_failure_retains_usage_without_body(
         make_orchestrator(session_factory, provider, clock).advance(record.id)
         session.expire_all()
         attempt = session.scalar(select(ModelAttempt).join(WorkflowStep).where(WorkflowStep.workflow_id == record.id))
-        assert session.scalar(select(WorkflowArtifact).where(WorkflowArtifact.workflow_id == record.id)) is None
+        artifacts = session.scalars(select(WorkflowArtifact).where(WorkflowArtifact.workflow_id == record.id)).all()
+        assert [artifact.kind for artifact in artifacts] == ["author_review_note_snapshot"]
+        assert artifacts[0].payload["notes"] == []
+        assert secret not in str(artifacts[0].payload)
         assert secret not in (record.last_error_detail or "")
     assert (attempt.input_tokens, attempt.output_tokens) == (311, 322)
     assert (record.actual_input_tokens, record.actual_output_tokens) == (311, 322)

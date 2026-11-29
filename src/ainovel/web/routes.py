@@ -185,10 +185,12 @@ def batch_preview(batch_id: str, request: Request, session: Session = Depends(ge
     source = session.get(GenerationWorkflow, batch.source_workflow_id) if batch.source_workflow_id else None
     if source is not None and source.project_id != project_id:
         source = None
+    from ainovel.services.partial_approval import segment_for_batch
     return templates.TemplateResponse(request, "batch.html", {
         "request": request, "project": project, "batch": batch, "chapters": chapters,
         "info": _batch_readiness(batch, chapters, project.active_batch_id),
         "source_workflow": source, "workflow_labels": WORKFLOW_LABELS,
+        "partial_segment": segment_for_batch(session, batch.id),
         "csrf_token": csrf_token(request), "batch_status_labels": BATCH_STATUS_LABELS,
     })
 

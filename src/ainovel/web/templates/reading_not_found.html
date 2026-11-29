@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}暂时找不到这项内容 · AI 小说工作台{% endblock %}
+{% block content %}
+<section class="manuscript-library" aria-labelledby="missing-reading-heading">
+  <p class="eyebrow">内容暂不可读 · 404</p>
+  <h1 id="missing-reading-heading">暂时找不到这项内容</h1>
+  <p>{{ message }}</p>
+  <p class="muted">你可以从目录重新选择内容。本次访问没有修改正文、审批状态或记忆，也没有调用模型。</p>
+  <nav class="manuscript-nav" aria-label="返回阅读与创作">
+    {% if workflow %}
+    <a class="button" href="/workflows/{{ workflow.id }}/artifacts">返回历史记录</a>
+    <a href="/workflows/{{ workflow.id }}">返回工作流</a>
+    <a href="/projects/{{ workflow.project_id }}/reading">已审核正文</a>
+    {% elif project %}
+    <a class="button" href="/projects/{{ project.id }}/reading">返回正文目录</a>
+    <a href="/projects/{{ project.id }}">返回项目</a>
+    {% if project.active_workflow_id %}<a href="/workflows/{{ project.active_workflow_id }}">继续创作 / 审阅候选正文</a>{% endif %}
+    {% else %}
+    <a class="button" href="/">返回我的项目</a>
+    {% endif %}
+  </nav>
+</section>
+{% endblock %}

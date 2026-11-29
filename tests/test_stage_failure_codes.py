@@ -26,3 +26,15 @@ def test_mutated_exception_attributes_and_unknown_history_are_not_echoed():
     assert "SECRET" not in safe_failure_detail(error)
     assert "SECRET" not in failure_code_detail("SECRET")
     assert "旧记录" in failure_code_detail("paused_invalid")
+
+
+def test_schema_failure_detail_retains_safe_field_locations_without_values():
+    error = ResponseFailure(FailureReason.SCHEMA)
+    error.schema_issues = [
+        {'loc': ['chapters', 0, 'scenes'], 'type': 'missing', 'input': 'SECRET'},
+        {'loc': ['SECRET'], 'type': 'SECRET', 'msg': 'SECRET'},
+    ]
+    detail = safe_failure_detail(error)
+    assert 'chapters.0.scenes' in detail
+    assert '缺少必填字段' in detail
+    assert 'SECRET' not in detail

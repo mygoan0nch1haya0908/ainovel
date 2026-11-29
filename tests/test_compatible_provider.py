@@ -51,6 +51,12 @@ def request():
         1000, 256, 5.0, {})
 
 
+def test_writer_timeout_is_not_silently_capped_at_600(api):
+    p, transport = provider(api, reply())
+    p.generate(replace(request(), timeout_seconds=900))
+    assert transport.calls[0][1]['timeout_seconds'] == 900
+
+
 def test_configured_large_context_can_dispatch_above_old_ceiling(api):
     p, transport = provider(api, reply(), context_window_limit=131072)
     result = p.generate(replace(request(), max_input_tokens=64000))

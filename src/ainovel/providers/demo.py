@@ -22,10 +22,13 @@ class DemoFakeProvider:
             structured = self._batch_plan(request)
         elif role == "chapter_writer":
             structured = self._chapter_draft(request)
+            if 'memory_candidates' in request.output_schema.get('properties',{}):
+                structured['memory_candidates']=[]
         elif role == "chapter_coverage_reviewer":
             structured = self._chapter_coverage(request)
         elif role == "chapter_summarizer":
-            structured = {"summary": "演示章节摘要。", "state_delta": {"demo": True}}
+            structured = ({"changes": []} if 'changes' in request.output_schema.get('properties',{})
+                          else {"summary": "演示章节摘要。", "state_delta": {"demo": True}})
         elif role == "batch_reviewer":
             structured = {"passed": True, "issues": [], "evidence_queries": []}
         elif role is None:

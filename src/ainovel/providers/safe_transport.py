@@ -67,7 +67,7 @@ class _DeadlineReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer):
-        self._sock.settimeout(_remaining(self._deadline, cap=600.0))
+        self._sock.settimeout(_remaining(self._deadline, cap=900.0))
         data = self._sock.recv(len(buffer))
         _remaining(self._deadline)
         buffer[:len(data)] = data
@@ -171,7 +171,7 @@ class SafeTransport:
                     or (api_key is not None and (not isinstance(api_key, str) or len(api_key) > 8192
                         or any(ord(c) < 33 or ord(c) > 126 for c in api_key)))):
                 raise ProviderProtocolError('invalid model request configuration')
-            deadline = time.monotonic() + min(timeout_seconds, 600.0)
+            deadline = time.monotonic() + min(timeout_seconds, 900.0)
             body = b'' if payload is None else json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
             authority = urlsplit(endpoint.base_url).netloc
             headers = [f'{method} {endpoint.path}/{relative_path} HTTP/1.1',

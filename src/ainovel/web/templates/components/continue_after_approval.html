@@ -1,0 +1,7 @@
+<p>从当前进度继续检查与写作，沿用已确认计划和已保存正文。</p>
+<form method="post" action="/workflows/{{ workflow.id }}/maintenance/continue">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+  <label><input type="checkbox" name="provider_consent" value="yes" required>已核对用量并确认旧请求停止，授权继续未完成步骤及后续正文写作，可能收费。</label>
+  <button type="submit">继续未完成章节写作</button>
+</form>

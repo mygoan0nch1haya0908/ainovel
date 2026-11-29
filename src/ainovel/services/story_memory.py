@@ -258,14 +258,17 @@ class StoryMemoryService:
         if policy is None or policy.strategy != 'scoped_story_v1':
             return
         mapping = self.session.get(StageWorkflow, batch.source_workflow_id)
-        if mapping is None or mapping.committed_batch_id != batch_id:
+        from ainovel.services.partial_approval import segment_for_batch, original_ordinal
+        segment = segment_for_batch(self.session, batch_id)
+        if mapping is None or (mapping.committed_batch_id != batch_id and not (
+                segment and segment.status == 'APPROVED' and segment.workflow_id == mapping.workflow_id)):
             raise ValueError('approved memory missing stage progress')
         records = ContextIndexService(self.session)._official_memory_records(batch.project_id)
         chapters = self.session.scalars(select(Chapter).where(Chapter.batch_id == batch_id).order_by(Chapter.ordinal)).all()
         for chapter in chapters:
             if chapter.status not in ('official', 'published') or not chapter.official_chapter_number:
                 raise ValueError('memory promotion requires approved chapters')
-            node = self.session.get(StageWorkflowNode, (batch.source_workflow_id, chapter.ordinal))
+            node = self.session.get(StageWorkflowNode, (batch.source_workflow_id, original_ordinal(self.session, chapter)))
             point_id = node.node_id.rsplit(':', 1)[0]
             ref = SourceRef(project_id=batch.project_id, source_type='official_chapter', source_id=chapter.id,
                 source_version=str(chapter.revision), content_hash=sha256(chapter.body.encode()).hexdigest(), field_path='/body')
@@ -282,7 +285,8 @@ class StoryMemoryService:
                     audience='narratable', state_scope='official'))
             # Free state_delta objects have no trustworthy entity/range mapping. Keep
             # them visible for author classification, never promote guessed facts.
-            if chapter.state_delta:
+            from ainovel.agents.memory_first import is_memory_patch
+            if chapter.state_delta and not is_memory_patch(chapter.state_delta):
                 key = f'unclassified:{chapter.id}:{chapter.revision}'
                 if not self.session.scalar(select(StoryMemoryEntry.id).where(StoryMemoryEntry.project_id == batch.project_id, StoryMemoryEntry.source_key == key, StoryMemoryEntry.state_scope == 'pending:' + batch_id)):
                     self.session.add(StoryMemoryEntry(id=str(uuid4()), project_id=batch.project_id, source_key=key,

@@ -297,7 +297,8 @@ def test_stale_stage_workflow_cannot_accept_provider_completion(session, ready_p
             return super().generate(request)
     result = make_orchestrator(session_factory, StaleProvider(), clock).advance(started.workflow.id)
     assert result.status == "PAUSED_STALE_VERSION"
-    assert session.scalar(select(WorkflowArtifact).where(WorkflowArtifact.workflow_id == started.workflow.id)) is None
+    assert list(session.scalars(select(WorkflowArtifact.kind).where(
+        WorkflowArtifact.workflow_id == started.workflow.id))) == ["author_review_note_snapshot"]
 
 
 def test_atomic_stage_start_rolls_back_workflow_and_ownership_on_mapping_failure(session, ready_project, monkeypatch):

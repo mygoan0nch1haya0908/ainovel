@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}历史记录 · AI 小说工作台{% endblock %}
+{% block content %}
+<p><a href="/workflows/{{ workflow.id }}">← 返回工作流</a> · <a href="/projects/{{ workflow.project_id }}/reading">已审核正文</a></p>
+<h1>生成与修订历史</h1>
+<p class="muted">这里只读取记录信息，点击后才加载单条内容。历史稿不代表作者已批准；正式阅读请使用“已审核正文”。</p>
+{% if rows %}<ol>{% for row in rows %}<li>
+  <p>{{ row.kind }}{% if row.ordinal and row.ordinal > 0 %} · 本批第 {{ row.ordinal }} 章{% endif %} · {{ row.created_at }}</p>
+  <p>{{ row.visible_char_count if row.visible_char_count is not none else '—' }} 字 · <a href="/workflows/{{ workflow.id }}/artifacts/{{ row.id }}">查看内容</a></p>
+</li>{% endfor %}</ol>{% else %}<p>暂无历史记录。</p>{% endif %}
+<nav class="manuscript-nav" aria-label="历史记录分页">{% if page > 1 %}<a href="?page={{ page - 1 }}">上一页</a>{% endif %}<span>第 {{ page }} 页 · 共 {{ total }} 条</span>{% if has_next %}<a href="?page={{ page + 1 }}">下一页</a>{% endif %}</nav>
+{% endblock %}

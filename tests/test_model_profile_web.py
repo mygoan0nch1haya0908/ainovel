@@ -294,14 +294,14 @@ def test_stage_proposal_resolves_selection_and_rejects_missing_consent(profile_c
 
 
 def test_offline_complete_author_flow_revision_isolation_revoke_and_secret_scans(profile_client, caplog):
-    from test_chapter_test import provider_script
+    from test_creation_first_flow import script
     from ainovel.models.batch import Chapter
     from ainovel.models.audit import AuditEvent
     from ainovel.models.workflow import WorkflowArtifact
     from ainovel.models.prompt import WorkflowPromptSnapshot
 
     client, _, network = profile_client
-    responses = iter(provider_script())
+    responses = iter(script())
     original_request = network.request_json
 
     def scripted(endpoint, method, path, **kwargs):
@@ -335,6 +335,7 @@ def test_offline_complete_author_flow_revision_isolation_revoke_and_secret_scans
         "model_name": "model-b", "csrf_token": token})
     assert revised.status_code == 200
     assert client.post(path + "/plan/approve", data={"csrf_token": token}).status_code == 200
+    assert client.post(path + "/run", data={"csrf_token": token}).status_code == 422
     assert len(network.calls) == 2
     html.append(client.post(path + "/run", data={"csrf_token": token, "provider_consent": "yes"}).text)
     with client.app.state.session_factory() as session:
@@ -342,7 +343,14 @@ def test_offline_complete_author_flow_revision_isolation_revoke_and_secret_scans
         assert workflow.status == "AWAITING_CONTENT_APPROVAL"
         assert workflow.model_profile_version_id == view.version_id
         batch_id = workflow.candidate_batch_id
+        assert list(session.scalars(select(Chapter.status).where(Chapter.batch_id == batch_id))) == ["candidate"]
     assert len(network.calls) == 5
+    assert [(method, relative_path) for _, method, relative_path, _ in network.calls] == [
+        ("GET", "models"),
+        *[("POST", "chat/completions")] * 4,
+    ]
+    assert all(endpoint.base_url == FORM["base_url"] and options.get("api_key") == SECRET
+               for endpoint, _, _, options in network.calls)
     assert all(call[3]["payload"]["model"] == "model-a" for call in network.calls if call[2] == "chat/completions")
     html.append(client.get(f"/batches/{batch_id}").text)
     assert client.post(f"/batches/{batch_id}/approve", data={"csrf_token": token}).status_code == 200
@@ -351,6 +359,7 @@ def test_offline_complete_author_flow_revision_isolation_revoke_and_secret_scans
         assert session.get(GenerationWorkflow, path.rsplit("/", 1)[-1]).status == "COMPLETED"
         approved = session.scalars(select(Chapter)).all()
         assert len(approved) == 1
+        assert approved[0].batch_id == batch_id and approved[0].status == "official"
         # No export endpoint exists: serialize the actual official chapter fields,
         # and scan the complete database dump as the broader persistence boundary.
         exported = json.dumps([{"title": c.title, "body": c.body} for c in approved], ensure_ascii=False)

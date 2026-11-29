@@ -281,7 +281,7 @@ def test_stage_two_columns_nullability_and_server_defaults(
 def test_stage_two_uniqueness_and_partial_active_prompt_index(
     migrated_engine: Engine,
 ) -> None:
-    assert ("source_workflow_id",) in _unique_column_sets(
+    assert ("source_workflow_id",) not in _unique_column_sets(
         migrated_engine, "writing_batches"
     )
     assert ("role", "version_number") in _unique_column_sets(
@@ -506,20 +506,17 @@ def test_sqlite_enforces_active_prompt_and_batch_provenance_uniqueness(
                 },
             ],
         )
+        connection.execute(batches.insert(),dict(id='second-workflow-batch',project_id='project',
+            base_outline_version_id='outline',sequence_number=4,planned_chapters=1,status='draft',source_workflow_id='workflow'))
+        chapters=Base.metadata.tables['chapters']
+        for number,batch_id in ((1,'workflow-batch'),(2,'second-workflow-batch')):
+            connection.execute(chapters.insert(),dict(id=f'chapter-{number}',project_id='project',batch_id=batch_id,
+                ordinal=1,title='chapter',body='body',visible_char_count=4,status='official',state_delta={},official_chapter_number=number))
+        mappings=Base.metadata.tables['approved_workflow_chapters']
+        connection.execute(mappings.insert(),dict(workflow_id='workflow',original_ordinal=1,chapter_id='chapter-1'))
         with pytest.raises(IntegrityError):
             with connection.begin_nested():
-                connection.execute(
-                    batches.insert(),
-                    {
-                        "id": "duplicate-workflow-batch",
-                        "project_id": "project",
-                        "base_outline_version_id": "outline",
-                        "sequence_number": 4,
-                        "planned_chapters": 1,
-                        "status": "draft",
-                        "source_workflow_id": "workflow",
-                    },
-                )
+                connection.execute(mappings.insert(),dict(workflow_id='workflow',original_ordinal=1,chapter_id='chapter-2'))
 
 
 def test_sqlite_enforces_declared_foreign_keys(migrated_engine: Engine) -> None:

@@ -36,3 +36,23 @@ def test_mandatory_overflow_reports_deficit_without_trimming(session, ready_proj
     with pytest.raises(RequiredContextOverflow):
         service.build_request(workflow.id, step.id, card_id=card.id)
     assert workflow.model_calls_used == 0
+
+
+def test_output_capacity_block_is_visible_in_preview_and_still_fences_dispatch(
+    client, session, ready_project, monkeypatch,
+):
+    from ainovel.services import output_capacity
+
+    workflow, step, card, _ = scoped_fixture(session, ready_project)
+
+    def blocked(*args, **kwargs):
+        raise output_capacity.OutputCapacityBlocked(output_capacity.BLOCKED_MESSAGE)
+
+    monkeypatch.setattr(output_capacity, 'step_output', blocked)
+    service = ScopedContextService(session)
+    page = client.get(f'/workflows/{workflow.id}/context-preview?card_id={card.id}')
+    assert page.status_code == 200
+    assert '输出已连续截断或达到当前容量边界' in page.text
+    with pytest.raises(output_capacity.OutputCapacityBlocked):
+        service.build_request(workflow.id, step.id, card_id=card.id)
+    assert workflow.model_calls_used == 0

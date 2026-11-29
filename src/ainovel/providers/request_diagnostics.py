@@ -97,6 +97,10 @@ def note_response(result):
     choices = result.get('choices')
     first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
     message = first.get('message')
+    finish = first.get('finish_reason')
+    state['finish_reason'] = finish if finish in {'stop','length','content_filter','tool_calls','incomplete','completed','max_output_tokens'} else None
+    content = message.get('content') if isinstance(message,dict) else None
+    state['visible_output_chars'] = len(content) if isinstance(content,str) else None
     state['received_content'] = isinstance(message, dict) and isinstance(message.get('content'), str) and bool(message['content'])
     usage = result.get('usage')
     if isinstance(usage, dict):
@@ -107,6 +111,9 @@ def note_response(result):
         if total is None and prompt is not None and completion is not None:
             total = prompt + completion
         state['usage'] = {'prompt_tokens': prompt, 'completion_tokens': completion, 'total_tokens': total}
+        details = usage.get('completion_tokens_details')
+        reasoning = details.get('reasoning_tokens') if isinstance(details,dict) else None
+        state['reasoning_tokens'] = reasoning if type(reasoning) is int and 0 <= reasoning <= 1_000_000_000 else None
 
 
 @contextmanager
@@ -178,8 +185,11 @@ def note_sdk_response(response, *, responses_api=False, api_key=None):
     error=getattr(response,'error',None)
     if error is not None and not isinstance(error,dict):
         error={k:getattr(error,k,None) for k in ('code','type')}
-    note_response({'error':error,'choices':[{'message':{'content':content}}],
+    finish=(getattr(getattr(response,'incomplete_details',None),'reason',None) or getattr(response,'status',None)) if responses_api else getattr(choices[0],'finish_reason',None) if isinstance(choices,list) and choices else None
+    details=getattr(usage,'output_tokens_details' if responses_api else 'completion_tokens_details',None)
+    note_response({'error':error,'choices':[{'message':{'content':content},'finish_reason':finish}],
         'usage':{'prompt_tokens':getattr(usage,'input_tokens' if responses_api else 'prompt_tokens',None),
                  'completion_tokens':getattr(usage,'output_tokens' if responses_api else 'completion_tokens',None),
+                 'completion_tokens_details':{'reasoning_tokens':getattr(details,'reasoning_tokens',None)},
                  'total_tokens':getattr(usage,'total_tokens',None)}})
     note_transport(request_id=getattr(response,'_request_id',None),api_key=api_key)

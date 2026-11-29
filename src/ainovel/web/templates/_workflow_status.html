@@ -1,10 +1,12 @@
 <section aria-labelledby="workflow-status-heading">
   <h2 id="workflow-status-heading">当前状态</h2>
-  <p><strong>{{ workflow_labels.get(workflow.status, workflow.status) }}</strong> <span class="muted">{{ workflow.status }}</span></p>
+  <p><strong>{{ workflow_labels.get(workflow.status, workflow.status) }}</strong></p>
   {% if workflow.status in ["CANCELLED", "FAILED", "REJECTED"] %}<p class="notice error">本次生成已结束，不会继续自动生成。已有计划和正文（如有）仍保留在此页。请返回项目处理候选批次后，按需创建新任务。</p>{% endif %}
-  <p>Provider / 模型：{{ workflow.provider_name }} / {{ workflow.model_name }}</p>
+  <details><summary>开发诊断 · 模型与运行状态</summary><p>{{ workflow.status }}</p><p>Provider / 模型：{{ workflow.provider_name }} / {{ workflow.model_name }}</p>
   {% if bound_profile %}<p>固定认证目标：{{ bound_profile.base_url }} · 模型 {{ bound_profile.model_name }} · 版本 {{ bound_profile.version_id }}。{{ '配置可用' if bound_profile.enabled else '配置已停用或撤销，后续模型调用会暂停' }}</p>{% endif %}
-  <p>计划章节：{{ workflow.requested_chapters }}；当前位置：{{ workflow.current_position }}</p>
+  </details>
+  <p>本批计划 {{ workflow.requested_chapters }} 章；{% if chapter_progress.ordinal %}正在处理本批第 {{ chapter_progress.ordinal }} 章：{% endif %}{{ chapter_progress.kind }}。</p>
+  <details><summary>开发诊断 · 内部执行位置</summary><p>执行步骤索引：{{ workflow.current_position }}。这是写作、检查、记忆等步骤的索引，不是章节编号，也不会增加计划章节数。</p></details>
   {% if stage_context %}<p><a href="/stages/{{ stage_context.stage_id }}">返回剧情阶段</a> · 本批从已确认 {{ stage_context.confirmed_chapters }} 章后开始</p><ul>{% for node in stage_context.get('slots', stage_context.get('nodes', [])) %}<li>批内第 {{ node.ordinal }} 章 · 阶段第 {{ node.stage_ordinal }} 章 · 全书第 {{ node.book_ordinal }} 章{% if node.point_id %} · 剧情点 {{ node.point_id }} 的第 {{ node.point_ordinal }} 章{% else %} · {{ node.title }}{% endif %}</li>{% endfor %}</ul>{% endif %}
   {% if is_paused or workflow.last_error_code %}
   <details open>

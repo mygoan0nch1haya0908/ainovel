@@ -370,7 +370,9 @@ def test_outline_replacement_during_provider_call_atomically_pauses_completion(
     assert attempt.input_tokens == 321
     assert attempt.output_tokens == 123
     assert attempt.latency_ms == 47
-    assert session.scalar(select(func.count()).select_from(WorkflowArtifact)) == 0
+    assert session.execute(select(WorkflowArtifact.workflow_id, WorkflowArtifact.kind)).all() == [
+        (workflow.id, "author_review_note_snapshot"),
+    ]
     assert session.get(NovelProject, ready_project.id).active_workflow_id == workflow.id
 
 
