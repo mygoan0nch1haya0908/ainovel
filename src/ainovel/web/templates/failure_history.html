@@ -1,0 +1,6 @@
+{% extends 'base.html' %}
+{% block title %}失败记录 · 创作工作台{% endblock %}
+{% block content %}
+<p><a href="/workflows/{{ workflow.id }}">返回工作流</a></p>
+{% include '_failure_history.html' %}
+{% endblock %}

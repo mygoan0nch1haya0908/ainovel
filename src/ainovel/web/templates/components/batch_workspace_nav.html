@@ -1,0 +1,7 @@
+<nav class="review-actions batch-workspace-nav" aria-label="本批创作">
+  <a href="/workflows/{{ workflow.id }}"{% if workspace_tab == 'writing' %} aria-current="page"{% endif %}>创作进度</a>
+  <a href="/workflows/{{ workflow.id }}/partial-review"{% if workspace_tab == 'review' %} aria-current="page"{% endif %}>正文审阅</a>
+  <a href="/workflows/{{ workflow.id }}/author-edit"{% if workspace_tab == 'edit' %} aria-current="page"{% endif %}>修改结果</a>
+  <a href="/workflows/{{ workflow.id }}/automatic-correction"{% if workspace_tab == 'correction' %} aria-current="page"{% endif %}>一致性检查</a>
+  <a href="/projects/{{ workflow.project_id }}/reading">阅读已批准正文</a>
+</nav>

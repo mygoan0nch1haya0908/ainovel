@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block title %}正文与审阅意见 · {{ project.title }}{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}">← 返回项目，继续创作</a> · <a href="/projects/{{ project.id }}/reading">浏览已批准正文</a></p>
+<h1>正文与审阅意见</h1><p>{{ project.title }}</p>
+{% if project.active_workflow_id %}<p>需要 AI 立即修改当前正文？<a class="button" href="/workflows/{{ project.active_workflow_id }}/partial-review#review-feedback">审阅正文并提交局部修改</a>。本页管理长期保留的意见和正文清理。</p>{% endif %}
+{% if message %}<p role="status">{{ message }}</p>{% endif %}
+{% if preview and preview.kind == 'prose' %}
+<section><h2>确认清理范围：{{ '仅未批准草稿' if preview.scope == 'drafts' else '全部正文（包括已批准正文）' }}</h2>
+<p>涉及 {{ preview.chapter_count }} 个已落库章节条目（其中 {{ preview.official_count }} 个已批准），以及 {{ preview.working_chapters }} 个工作稿章节；工作稿可能与章节条目重叠。</p>
+<p>将停止 {{ preview.workflow_count }} 个旧工作流，清理 {{ preview.memory_count }} 条来源记忆；{{ preview.affected_cards }} 个记忆卡版本涉及被删来源，将保留独立有效条目并提供新版本待核对。</p>
+<p>保留 {{ preview.notes_count }} 条有效审阅意见、原始设定、大纲及模型配置。旧正文的摘要和检索内容一并清理，调用次数及费用审计保留。已有独立数据库备份和工程日志不在此次删除范围，也不会自动用于创作。</p>
+<details><summary>查看章节条目</summary>{% for c in preview.chapters %}<p>{{ c.number or '草稿' }} · {{ c.title }}</p>{% endfor %}</details>
+<form action="/projects/{{ project.id }}/content-cleanup/execute" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="scope" value="{{ preview.scope }}"><input type="hidden" name="fingerprint" value="{{ preview.fingerprint }}">
+<label>输入作品名称“{{ project.title }}”确认不可撤销的正文清理<input name="confirmation" required autocomplete="off"></label><button>确认清理正文，保留审阅意见</button></form>
+</section>
+{% elif preview and preview.kind == 'notes' %}
+<section><h2>只删除以下审阅意见</h2>{% for n in preview.notes %}<p>{{ n.body }}</p>{% endfor %}
+<form action="/projects/{{ project.id }}/review-notes/delete" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected" value="{{ preview.expected }}">
+<label>输入“删除意见”确认，正文不会被删除<input name="confirmation" required></label><button>确认删除所选意见</button></form></section>
+{% endif %}
+<section id="notes"><h2>审阅意见</h2><p>意见独立于正文保存。删除正文不会删除意见；这里只保存写作要求，不把它们记作小说事实。已经开始的任务保留其意见快照，新任务使用当前有效意见。</p>
+<form action="/projects/{{ project.id }}/review-notes/save" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>意见内容<textarea name="body" rows="5" maxlength="6000" required placeholder="说明希望保留什么、修改什么，以及不要再次出现的问题。"></textarea></label>
+<label>适用全书章号：起始<input type="number" name="start" min="1"></label><label>结束<input type="number" name="end" min="1"></label><p>同时留空表示全书适用。不会因保存意见自动驳回或重写正文。</p><button>保存审阅意见</button></form>
+<form action="/projects/{{ project.id }}/review-notes/import" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="secondary">导入以前的审阅意见</button></form>
+<form action="/projects/{{ project.id }}/review-notes/delete-preview" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{% for n in notes %}<article><label><input type="checkbox" name="selected" value="{{ n.id }}">选择此意见 · {{ ('第 ' ~ n.start_chapter ~ '–' ~ n.end_chapter ~ ' 章') if n.start_chapter else '全书' }}</label><p style="white-space:pre-wrap">{{ n.body }}</p>{% if project.active_workflow_id %}<a href="/workflows/{{ project.active_workflow_id }}/author-edit?note_id={{ n.id }}">用这条意见修改正文</a>{% endif %}</article>{% else %}<p>暂无独立意见，可填写或导入旧意见。</p>{% endfor %}
+{% if notes %}<button class="secondary">预览删除所选意见（可多选）</button>{% endif %}</form></section>
+<section><h2>正文清理</h2><p>清理后旧工作流结束，已有计划留作参考。操作需先预览，模型仍在调用时不能删除。</p>
+<form action="/projects/{{ project.id }}/content-cleanup/preview" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label><input type="radio" name="scope" value="drafts" checked>仅未批准草稿：保留已批准正文及其正式记忆</label>
+<label><input type="radio" name="scope" value="all">全部正文：包括已批准正文，从原设定和大纲重新开始</label><button class="secondary">预览清理范围</button></form></section>
+{% endblock %}

@@ -38,7 +38,12 @@ def test_wheel_contains_runtime_templates_and_static_assets(tmp_path: Path) -> N
         packaged_files = set(wheel.namelist())
 
     assert "ainovel/static/app.js" in packaged_files
+    assert "ainovel/static/workspace.js" in packaged_files
+    assert "ainovel/static/workspace.css" in packaged_files
+    assert "ainovel/static/app.css" in packaged_files
     assert "ainovel/web/templates/base.html" in packaged_files
     assert "ainovel/web/templates/index.html" in packaged_files
     assert "ainovel/web/templates/project.html" in packaged_files
     assert "ainovel/web/templates/workflow.html" in packaged_files
+    for component in (PROJECT_ROOT / "src/ainovel/web/templates/components").glob("*.html"):
+        assert f"ainovel/web/templates/components/{component.name}" in packaged_files

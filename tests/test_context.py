@@ -5,7 +5,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 
 from ainovel.context import (
     ITEM_FRAMING_TOKENS,
@@ -300,15 +300,29 @@ def test_fts_search_escapes_untrusted_syntax_filters_types_and_orders_stably(
     session.commit()
 
     service = ContextIndexService(session)
-    assert [row.source_id for row in service.search(project.id, "alpha", {"world_rule"}, 10)] == [
-        "a",
-        "b",
-    ]
+    project_id = project.id
+    connection = session.connection()
+    queries = []
+
+    def record_sql(_conn, _cursor, statement, *_args):
+        queries.append(statement)
+
+    event.listen(connection, "before_cursor_execute", record_sql)
+    try:
+        hits = service.search(project_id, "alpha", {"world_rule"}, 10)
+    finally:
+        event.remove(connection, "before_cursor_execute", record_sql)
+
+    assert [row.source_id for row in hits] == ["a", "b"]
+    assert len(queries) == 1
     assert service.search(project.id, 'alpha" OR target', {"world_rule"}, 10) == []
     assert service.search(project.id, "\" OR * NOT (", {"world_rule"}, 10) == []
     assert service.search(
         project.id, " ".join(["alpha"] * 5_000), {"world_rule"}, 10
     ) == []
+
+    second.state_scope = "archive"
+    assert [row.source_id for row in service.search(project_id, "alpha", {"world_rule"}, 10)] == ["b"]
 
 
 def test_workflow_artifact_indexing_is_hash_versioned_and_preserves_excerpt_offsets(

@@ -88,13 +88,16 @@ def ready_project(session, project, official_outline) -> NovelProject:
 
 @pytest.fixture
 def five_chapter_registry() -> ProviderRegistry:
-    plan = BatchPlanDraft(
+    from ainovel.agents.contracts import BatchPlanDraftV2, ChapterPlanV2
+    from ainovel.agents.creation_first import CreativeDraft, LightReview
+    plan = BatchPlanDraftV2(
         chapters=[
-            ChapterPlan(
+            ChapterPlanV2(
                 ordinal=ordinal,
                 title=f"第{ordinal}章",
                 goal="甲",
                 ending_hook="甲",
+                scenes=[{'ordinal':1,'description':'推进甲','target_characters':5200}],
             )
             for ordinal in range(1, 6)
         ]
@@ -105,17 +108,15 @@ def five_chapter_registry() -> ProviderRegistry:
         scripted.extend(
             [
                 _response(
-                    ChapterDraft(
+                    CreativeDraft(
                         title=f"第{ordinal}章",
                         body="甲" * (4499 + ordinal),
+                        memory_candidates=[],
                     ),
                     call_number,
                 ),
                 _response(
-                    ChapterSummaryDelta(
-                        summary=f"候选摘要{ordinal}",
-                        state_delta={"last_completed_ordinal": ordinal},
-                    ),
+                    LightReview(goal={'passed':True,'excerpt':'甲'},ending_hook={'passed':True,'excerpt':'甲'}),
                     call_number + 1,
                 ),
             ]

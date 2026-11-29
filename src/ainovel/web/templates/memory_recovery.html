@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% block title %}修复人物与记忆 · AI 小说工作台{% endblock %}
+{% block content %}
+<a href="/workflows/{{ workflow.id }}">← 返回创作，保留进度</a>
+<h1>本批第 {{ ordinal }} 章 · 修复人物与记忆</h1>
+<p>已保留本次 {{ rows|length }} 条提取结果。直接修正有问题的条目，保存后继续原计划；不会重新生成正文或调用模型。</p>
+{% if error %}<p class="notice error" role="alert">{{ error }} 你的编辑仍保留在下面。</p>{% endif %}
+{% if creation_first_enabled and not already_recovered %}
+<form method="post" action="/workflows/{{ workflow.id }}/memory-recovery/{{ ordinal }}/automatic">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<input type="hidden" name="attempt_id" value="{{ saved.attempt_id }}"><input type="hidden" name="body_hash" value="{{ saved.body_hash }}">
+<button>自动整理已返回结果，恢复创作准备</button></form>
+<p>本地修复可确定的格式差异；验证通过的事实保留，证据不足的条目单独存为待核实，不进入正式记忆。不调用模型、不重写正文。</p>
+{% endif %}
+<details><summary>核对本章原文</summary><article style="white-space:pre-wrap;max-width:900px;line-height:1.8">{{ body }}</article></details>
+{% if creation_first_enabled %}<details {% if already_recovered %}open{% endif %}><summary>人工编辑原提取结果（可选）</summary>{% endif %}
+<form method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<input type="hidden" name="attempt_id" value="{{ saved.attempt_id }}"><input type="hidden" name="body_hash" value="{{ saved.body_hash }}">
+{% for row in rows %}{% set i=row.index %}{% set item=row.item %}
+<details {% if row.issue %}open{% endif %}><summary>第 {{ i+1 }} 条 · {{ item.subject }} · {{ item.field }}{% if row.issue %} · 需修正{% endif %}</summary>
+{% if row.issue %}<p role="status">{{ row.issue }}</p>{% endif %}
+<label>人物／事实对象<input name="subject_{{ i }}" value="{{ item.subject }}" maxlength="60" required></label>
+<label>字段名称<input name="field_{{ i }}" value="{{ item.field }}" maxlength="40" required></label>
+<label>本章变化事实<textarea name="value_{{ i }}" maxlength="160" required>{{ item.value }}</textarea></label>
+<label>连续原文证据<textarea name="quote_{{ i }}" maxlength="240" required>{{ item.quote }}</textarea></label>
+{% if item.module=='CHARACTERS' %}<label>原文使用的简称（仅全名未出现在引文时填写）<input name="quoted_name_{{ i }}" value="{{ row.quoted_name }}" maxlength="60"></label>
+<label><input type="checkbox" name="confirm_name_{{ i }}" value="yes" {% if row.quoted_name %}checked{% endif %}>我确认该引文中的称呼属于上方人物，并核对了事实归属。这只确认此条证据，不全局替换姓名。</label>{% endif %}
+<label>当前是否有效<select name="active_{{ i }}"><option value="true" {% if item.active %}selected{% endif %}>仍有效</option><option value="false" {% if not item.active %}selected{% endif %}>已结束／归档</option></select></label>
+<details><summary>分类与已有角色标识</summary><label>分类<input name="module_{{ i }}" value="{{ item.module }}" required></label><label>已有角色标识（同名人物需指定）<input name="entity_id_{{ i }}" value="{{ item.entity_id or '' }}"></label></details>
+</details>{% endfor %}
+<p>只保存候选记忆，正式正文和人物记忆仍须审阅批准。</p>
+<label><input type="checkbox" name="confirm" value="yes" required>已核对事实、姓名归属及引文，确认保存本次修复</label>
+<button>保存修复并返回创作</button>
+</form>
+{% if creation_first_enabled %}</details>{% endif %}
+{% endblock %}

@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block title %}审阅与局部修改 · AI 小说工作台{% endblock %}
+{% block content %}
+{% with workspace_tab='edit' %}{% include 'components/batch_workspace_nav.html' %}{% endwith %}
+<p><a href="/projects/{{ workflow.project_id }}/content-management#notes">管理已保存意见</a></p>
+<h1>审阅与局部修改</h1>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if message %}<p role="status">{{ message }}</p>{% endif %}
+{% if edit and edit.payload.status == 'OPEN' %}
+<p>本批第 {{ edit.payload.ordinal }}{% if edit.payload.end_ordinal %}–{{ edit.payload.end_ordinal }}{% endif %} 章 · 意见已保存 · 原正文尚未改变</p>
+<blockquote style="white-space:pre-wrap">{{ edit.payload.feedback }}</blockquote>
+{% if proposal %}
+<h2>核对修改差异</h2>
+<p>以下为实际替换片段；未列出的正文保持原样。采用后将重新检查受影响章节，仍须你批准保存正文。</p>
+{% for change in proposal.payload.edits %}<section class="prose-diff"><h3>{% if change.ordinal %}本批第 {{ change.ordinal }} 章 · {% endif %}修改 {{ loop.index }}</h3><div class="prose-diff-grid"><div><h4>修改前</h4><p>{{ change.old }}</p></div><div><h4>修改后</h4><p>{{ change.new or '（删除此片段）' }}</p></div></div></section>{% endfor %}
+<form method="post" action="/workflows/{{ workflow.id }}/author-edit/{{ edit.id }}/adopt"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><button>采用修改并继续审阅</button><p class="muted">采用本身不调用模型。随后可授权重新检查；不会直接批准正文。</p></form>
+{% elif edit_step.status == 'RUNNING' %}<p role="status">正在生成局部修改提案。请稍后刷新，不要重复提交。</p><a class="button" href="/workflows/{{ workflow.id }}/author-edit">刷新结果</a>
+{% else %}<h2>尚未得到可用修改</h2><p>提案未完成或未通过格式与范围校验，正文未改变。可放弃本次提案，调整意见后再提交；不会自动重复调用。</p>
+<details><summary>查看失败详情与调用记录</summary><p>{{ attempt.error_detail if attempt else workflow.last_error_detail or '请求尚未完成，请核对用量及当前任务状态。' }}</p><a href="/workflows/{{ workflow.id }}">查看工作流诊断</a></details>{% endif %}
+{% if edit_step.status != 'RUNNING' %}<form method="post" action="/workflows/{{ workflow.id }}/author-edit/{{ edit.id }}/discard"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><button class="secondary">放弃本次提案，保留意见并返回审阅</button></form>{% endif %}
+{% elif edit and edit.payload.status == 'APPLIED' %}
+<h2>修改已采用，等待重新检查</h2><p>原稿仍留档。受影响章节的旧检查和候选记忆已失效，重新检查通过后才能批准保存。已完成正文不会重新生成。</p>
+{% if can_recheck %}<form method="post" action="/workflows/{{ workflow.id }}/author-edit/{{ edit.id }}/recheck"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}"><label><input type="checkbox" name="provider_consent" value="yes" required>已核对用量并确认旧请求停止，授权检查受影响章节和更新候选记忆，可能多次调用模型并收费。</label><button>重新检查并返回审阅</button></form>
+{% else %}<p>当前无法开始复检。<a href="/workflows/{{ workflow.id }}#workflow-next-step">返回工作流查看暂停原因与恢复操作</a>。</p>{% endif %}
+{% else %}
+{% if edit and edit.payload.status == 'RECHECKED' %}<p role="status">局部修改已采用并完成章节复检。</p><a class="button" href="/workflows/{{ workflow.id }}/partial-review">继续审阅并保存正文</a>{% endif %}
+{% include 'components/author_edit_form.html' %}
+{% endif %}
+{% endblock %}

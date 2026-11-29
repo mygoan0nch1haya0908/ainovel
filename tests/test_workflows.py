@@ -154,7 +154,7 @@ def _prepare_reviewer_step(
 
 
 def test_workflow_contract_constants_are_exact_and_budgets_are_frozen() -> None:
-    assert PROVIDER_NAMES == frozenset({"fake", "ollama", "openai"})
+    assert PROVIDER_NAMES == frozenset({"fake", "ollama", "openai", "qwen", "compatible"})
     assert WORKFLOW_STATUSES == frozenset(
         {
             "PREPARING",
@@ -169,6 +169,7 @@ def test_workflow_contract_constants_are_exact_and_budgets_are_frozen() -> None:
             "PAUSED_ATTEMPTS",
             "PAUSED_REVIEW",
             "PAUSED_STALE_VERSION",
+            "PAUSED_AUTHOR_CONFIRMATION",
             "COMPLETED",
             "REJECTED",
             "CANCELLED",
@@ -185,7 +186,7 @@ def test_workflow_contract_constants_are_exact_and_budgets_are_frozen() -> None:
         writer_input=32_000,
         writer_output=12_000,
         summarizer_input=16_000,
-        summarizer_output=4_000,
+        summarizer_output=16_000,
         reviewer_input=32_000,
         reviewer_output=6_000,
     )

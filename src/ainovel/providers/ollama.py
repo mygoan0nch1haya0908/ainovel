@@ -97,6 +97,14 @@ class OllamaProvider:
             body = response.json()
             if not isinstance(body, dict):
                 raise ValueError("response body is not an object")
+            from ainovel.providers.diagnostics import ResponseFailure, FailureReason
+            metadata = ModelResponse(None, None, self._optional_string(body.get('id')),
+                self._optional_int(body.get('prompt_eval_count')), self._optional_int(body.get('eval_count')),
+                round((perf_counter()-started)*1000))
+            if body.get('done_reason') == 'length':
+                raise ResponseFailure(FailureReason.TRUNCATED, response=metadata)
+            if body.get('done') is False or body.get('done_reason') not in (None, 'stop'):
+                raise ResponseFailure(FailureReason.FINISH, response=metadata)
             message = body["message"]
             if not isinstance(message, dict):
                 raise ValueError("message is not an object")

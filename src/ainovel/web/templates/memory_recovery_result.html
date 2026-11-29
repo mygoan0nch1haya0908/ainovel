@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}记忆整理结果 · AI 小说工作台{% endblock %}
+{% block content %}
+<h1>本批第 {{ ordinal }} 章 · 已整理</h1>
+<p>已复用 {{ report.accepted_count }} 条可验证事实，修正 {{ report.repaired_indices|length }} 条引文格式。正文没有重写，没有新增模型调用，也没有自动批准正文。</p>
+{% if report.name_bindings %}<p>本批已备案称呼：{% for item in report.name_bindings %}{{ item.short_name }} → {{ item.name }}{% if not loop.last %}；{% endif %}{% endfor %}。随本批正文批准后正式保存。</p>{% endif %}
+{% if report.pending %}<p>{{ report.pending|length }} 条待核实内容已单独保留，尚未进入创作记忆；这类证据整理问题不阻塞后续写作。</p>
+<details><summary>查看待核实内容</summary>{% for item in report.pending %}
+<p><strong>{{ item.change.subject }} · {{ item.change.field }}</strong>：{{ item.change.value }}</p><blockquote>{{ item.change.quote }}</blockquote>
+{% endfor %}</details>{% endif %}
+{% if report.pending %}<p><a href="/workflows/{{ workflow.id }}/memory-recovery/{{ ordinal }}?edit=1">需要时人工核实并补回记忆</a>（任务空闲、正文未批准时可编辑）</p>{% endif %}
+{% if can_resume %}<form action="/workflows/{{ workflow.id }}/resume" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>恢复到下一步正文创作</button></form>
+<p>恢复本身不调用模型；返回创作页后授权生成剩余章节。</p>
+{% else %}<a class="button" href="/workflows/{{ workflow.id }}#workflow-next-step">返回创作，继续下一步</a>{% endif %}
+<p><a href="/workflows/{{ workflow.id }}/partial-review">审阅已完成正文</a></p>
+{% endblock %}

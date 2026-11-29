@@ -1,0 +1,21 @@
+<section id="review-feedback" class="review-editor" aria-labelledby="review-edit-heading">
+<h2 id="review-edit-heading">审阅意见与正文修改</h2>
+{% if pending_edit %}
+<p>已有一份局部修改待处理。原正文仍然保留，请先查看结果再继续。</p>
+<a class="button" href="/workflows/{{ workflow.id }}/author-edit">查看局部修改结果</a>
+{% elif latest_edit and latest_edit.payload.status == 'APPLIED' %}
+<p>上一份修改已采用，需先完成复检，避免新的修改覆盖恢复位置。</p><a class="button" href="/workflows/{{ workflow.id }}/author-edit">继续检查修改后的正文</a>
+{% elif edit_options %}
+{% if previous_feedback and not feedback %}<p><a href="/workflows/{{ workflow.id }}/author-edit?segment_id={{ previous_feedback.id }}">使用上次驳回意见</a> · 本批第 {{ previous_feedback.start_ordinal }}–{{ previous_feedback.end_ordinal }} 章</p>{% endif %}
+<p class="muted">选择起始章节。修改单章时保留“仅起始章”；修改连续章节时再选择结束章。AI 只提交局部差异，由你核对采用，不会重新生成整段剧情。</p>
+<form action="/workflows/{{ workflow.id }}/author-edit" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ workflow.revision }}">
+<label>起始章节<select name="ordinal" required>{% for item in edit_options %}<option value="{{ item.ordinal }}" {% if selected_ordinal == item.ordinal %}selected{% endif %}>本批第 {{ item.ordinal }} 章 · {{ item.title }}</option>{% endfor %}</select></label>
+<label>结束章节<select name="end_ordinal"><option value="">仅起始章（单章）</option>{% for item in edit_options %}<option value="{{ item.ordinal }}" {% if selected_end == item.ordinal %}selected{% endif %}>至本批第 {{ item.ordinal }} 章</option>{% endfor %}</select></label>
+<label>提出审阅意见<textarea name="feedback" maxlength="6000" rows="5" required placeholder="例如：保留发现线索的情节，将主角在门口的反应改得更谨慎。可粘贴原句帮助定位。">{{ feedback or '' }}</textarea></label>
+<label><input type="checkbox" name="provider_consent" value="yes">授权发送所选章节的正文、对应计划和本次意见，生成一次局部修改提案（可能收费）。</label>
+<div class="review-actions"><button name="action" value="propose">提交意见并让 AI 修改</button><button class="secondary" name="action" value="save">仅保存意见</button></div>
+<p class="muted">仅保存意见不会调用模型，也不会驳回或覆盖正文。提案不会自动采用，失败时保留原文与意见。</p>
+</form>
+{% else %}<p>目前没有可局部修改的未批准章节。<a href="/workflows/{{ workflow.id }}#workflow-next-step">返回创作，完成当前步骤</a>；已保存的意见可在<a href="/projects/{{ workflow.project_id }}/content-management#notes">意见管理</a>查看。</p>{% endif %}
+</section>

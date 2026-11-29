@@ -1,0 +1,32 @@
+{% set labels = {'characters':'人物','character':'人物','items':'物品','item':'物品','locations':'地点','location':'位置','relationships':'关系','relationship':'关系','foreshadowing':'伏笔','status':'状态','before':'变化前','after':'变化后','name':'名称','description':'说明','changes':'变化','change':'变化','added':'新增','removed':'移除','updated':'更新','alive':'是否存活','reason':'原因','entities':'相关实体'} %}
+{% macro readable(value, depth=0) -%}
+{% if depth >= 8 and (value is mapping or (value is sequence and value is not string)) %}
+<p>内容层级较深，请展开下方原始数据查看。</p>
+{% elif value is mapping %}
+{% if value %}<dl style="margin:0;overflow-wrap:anywhere">
+{% for key, item in value.items() %}
+<dt style="font-weight:600;margin-top:.75rem">{{ labels.get(key,key) }}</dt>
+<dd style="margin:.25rem 0 .75rem .75rem">{{ readable(item,depth+1) }}</dd>
+{% endfor %}</dl>{% else %}<span>无条目</span>{% endif %}
+{% elif value is sequence and value is not string %}
+{% if value %}<ul style="padding-left:1.25rem">{% for item in value %}<li>{{ readable(item,depth+1) }}</li>{% endfor %}</ul>{% else %}<span>无条目</span>{% endif %}
+{% elif value is none %}<span>未提供</span>
+{% elif value is sameas true %}<span>是</span>
+{% elif value is sameas false %}<span>否</span>
+{% elif value == '' %}<span>空文本</span>
+{% else %}<span style="white-space:pre-wrap;overflow-wrap:anywhere">{{ value }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro state_changes(value) -%}
+<section aria-label="状态变化清单" style="max-width:900px;line-height:1.75;min-width:0">
+<details><summary>查看本章记忆变化</summary>
+<h3>本章状态变化</h3>
+<p>以下为摘要中记录的变化，供核对；不代表已经审核写入正式记忆。</p>
+{% if value and value.get('_memory_version') == 1 %}
+{% set modules={'GLOBAL_STATE':'局势','CHARACTERS':'人物','RELATIONSHIPS':'关系','FACTIONS':'势力','WORLD_RULES':'规则','LOCATIONS':'位置','ITEMS':'物品','PLOT_THREADS':'剧情线','FORESHADOWING':'伏笔','RESOLVED_THREADS':'已解决剧情','RECENT_EVENTS':'事件'} %}
+{% for item in value.changes %}<p><strong>{{ modules.get(item.module,item.module) }} · {{ item.subject }}</strong>：{{ item.value }}{% if not item.active %}（已结束，移入历史）{% endif %}</p>
+<details><summary>核对正文依据</summary><blockquote>{{ item.quote }}</blockquote></details>{% else %}<p>本章未记录新的状态变化。</p>{% endfor %}
+{% elif value %}{{ readable(value) }}{% else %}<p>未记录状态变化。</p>{% endif %}
+<details><summary>查看原始数据（JSON）</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%">{{ value|tojson(indent=2) }}</pre></details>
+</details></section>
+{%- endmacro %}

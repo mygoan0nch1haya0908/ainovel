@@ -1,0 +1,28 @@
+<section aria-labelledby="failure-attempts-heading">
+  <h2 id="failure-attempts-heading">{{ '最近失败记录' if failure_page == 0 else '更早失败记录' }}</h2>
+  <p class="muted">每页最多 3 条，共 {{ failure_total }} 条未清理记录。清理仅删除失败详情，保留用量与审计摘要；不会删除正文、规划、工作稿或记忆。没有 Token 用量记录不代表没有计费。</p>
+  {% if failed_attempts %}<ol>{% for row in failed_attempts %}<li>
+    <strong>{{ step_labels.get(row.step.kind, row.step.kind) }}{% if row.step.ordinal and row.step.ordinal > 0 %} · 本批第 {{ row.step.ordinal }} 章{% else %} · 步骤 #{{ row.step.position }}{% endif %} · 第 {{ row.attempt.attempt_number }} 次</strong>
+    <p>{{ row.attempt.error_code or '未分类' }} · {{ row.attempt.error_detail or '没有详细记录' }}</p>
+    {% with diagnostic=llm_diagnostics.get(row.attempt.id) %}{% include '_llm_diagnostic.html' %}{% endwith %}
+    <p>用量：输入 {{ row.attempt.input_tokens if row.attempt.input_tokens is not none else '未知' }} / 输出 {{ row.attempt.output_tokens if row.attempt.output_tokens is not none else '未知' }} Token{% if row.step.ordinal in work_draft_by_ordinal %}{% set draft = work_draft_by_ordinal[row.step.ordinal] %}；工作稿修补 {{ draft.repair_count }} / 2 轮{% endif %}</p>
+    {% if row.attempt.error_code == 'provider_protocol' and row.attempt.error_detail in [none, 'provider returned an invalid response'] %}<p class="muted">未记录细分原因，不能从这条旧记录还原根因。</p>{% endif %}
+    <form method="post" action="/workflows/{{ workflow.id }}/failures/{{ row.attempt.id }}/delete" data-confirm="清理此条失败详情？正文、规划、工作稿、记忆和用量不会删除。详情清理后不能从页面恢复。">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label><input type="checkbox" name="confirm" value="yes" required>确认仅清理失败详情</label>
+      <button class="secondary" type="submit">删除此条失败记录</button>
+    </form>
+  </li>{% endfor %}</ol>{% else %}<p>没有未清理的失败记录。</p>{% endif %}
+  <nav aria-label="失败记录分页">
+    {% if failure_page > 0 %}<a href="/workflows/{{ workflow.id }}/failures?page={{ failure_page - 1 }}">较新的记录</a> · <a href="/workflows/{{ workflow.id }}#failure-attempts-heading">返回工作流</a>{% endif %}
+    {% if (failure_page + 1) * 3 < failure_total %}<a href="/workflows/{{ workflow.id }}/failures?page={{ failure_page + 1 }}">查看更早失败记录</a>{% endif %}
+  </nav>
+  {% if failure_total > 3 %}<details><summary>清理更早失败记录</summary>
+    <p>保留最近三条；仅清理其余失败详情。计费记录、尝试次数和成功内容不变。</p>
+    <form method="post" action="/workflows/{{ workflow.id }}/failures/clear-older" data-confirm="确认清理最近三条以外的失败详情？页面无法恢复已清理详情。">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label><input type="checkbox" name="confirm" value="yes" required>确认仅清理更早失败详情</label>
+      <button class="secondary" type="submit">清理更早失败记录</button>
+    </form>
+  </details>{% endif %}
+</section>
